@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use sysinfo::{Disks, Networks, System};
 
-use crate::domain::system::{DiskInfo, NetInfo, SystemOverview};
+use crate::domain::system::{DiskInfo, NetInfo, ProcessLoad, SystemOverview};
 
 /// Drop virtual / Apple APFS helper mounts that mirror another volume's capacity.
 fn should_skip_mount(mount: &str) -> bool {
@@ -113,5 +113,34 @@ impl SysInfoProvider {
             load_avg: vec![load_avg.one, load_avg.five, load_avg.fifteen],
             processes,
         }
+    }
+
+    /// 进程资源榜：按 CPU 或内存取前 N，用于压力告警归因。
+    ///
+    /// **不主动 refresh**——sysinfo 的进程 CPU 是两次刷新的差值，必须复用
+    /// `overview()` 刚刷过的那一轮（监控每 60 秒一次，差值正好是这段时间的用量）。
+    /// 自己再 refresh 一次反而会把差值压成接近 0。
+    pub fn top_processes(&self, by_memory: bool, limit: usize) -> Vec<ProcessLoad> {
+        let sys = self.sys.lock().unwrap();
+        let mut list: Vec<ProcessLoad> = sys
+            .processes()
+            .values()
+            .map(|p| ProcessLoad {
+                name: p.name().to_string_lossy().into_owned(),
+                cpu_percent: p.cpu_usage(),
+                mem_bytes: p.memory(),
+            })
+            .collect();
+        if by_memory {
+            list.sort_by(|a, b| b.mem_bytes.cmp(&a.mem_bytes));
+        } else {
+            list.sort_by(|a, b| {
+                b.cpu_percent
+                    .partial_cmp(&a.cpu_percent)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+        list.truncate(limit);
+        list
     }
 }

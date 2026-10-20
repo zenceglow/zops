@@ -33,3 +33,11 @@ pub struct NetInfo {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
 }
+
+/// 单个进程的资源占用。压力告警归因用——只留告警要展示的字段。
+pub struct ProcessLoad {
+    pub name: String,
+    pub cpu_percent: f32,
+    /// RSS，字节。
+    pub mem_bytes: u64,
+}

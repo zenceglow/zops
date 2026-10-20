@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::domain::system::SystemOverview;
+use crate::domain::system::{ProcessLoad, SystemOverview};
 use crate::infrastructure::db::Database;
 use crate::infrastructure::system::{timezone, updates, SysInfoProvider, TimezoneInfo, UpdateReport};
 use crate::shared::AppError;
@@ -20,6 +20,11 @@ impl SystemService {
 
     pub fn overview(&self) -> SystemOverview {
         self.sys.overview()
+    }
+
+    /// 进程资源榜（归因用）。必须紧跟 overview() 调用——CPU 是两次刷新的差值。
+    pub fn top_processes(&self, by_memory: bool, limit: usize) -> Vec<ProcessLoad> {
+        self.sys.top_processes(by_memory, limit)
     }
 
     /// 最近一次检查的结果。
