@@ -199,8 +199,20 @@ docker build -t <服务名> .
 docker compose up -d --build
 
 # 4. 冒烟：有 /health 就探一下，别只看 compose 说了什么
-curl -fsS http://127.0.0.1:<端口>/health
+#    ⚠️ 容器刚起时是 health: starting，服务往往还没监听 —— 单发一次 curl
+#    会 Connection reset，把一次成功的部署误判成失败。必须轮询等待：
+ok=""
+for i in $(seq 1 30); do
+  if curl -fsS -m 3 http://127.0.0.1:<端口>/health >/dev/null 2>&1; then ok=1; break; fi
+  sleep 2
+done
+[ -n "$ok" ] || { echo "冒烟失败：<端口> 60 秒内没探通"; exit 1; }
+echo "冒烟通过"
 ```
+
+**冒烟是硬规矩**：接管已有任务改脚本时同样适用。没有 `/health` 的服务，
+探测 TCP 端口（`curl -fsS -m 3 http://127.0.0.1:<端口>/` 也行），同样轮询。
+轮询窗口内探不通再退出非 0 —— 那才是真失败。
 
 ## 五、体检与验证
 
@@ -215,7 +227,7 @@ curl -fsS http://127.0.0.1:<端口>/health
 1. `ops_deploy_job_log` 看到脚本退出码 0。
 2. `ops_container_list` 确认新容器 state 是 running、名字对得上。
 3. 起了但功能不对 → `ops_container_logs` 看具体报错。
-4. 发布了端口就 `curl -fsS http://127.0.0.1:<端口>/health`。
+4. 发布了端口就冒烟（按第四节的轮询写法，别单发一次 curl 就下结论）。
 5. 接网关：`ops_caddyfile_get` 先备份 → 加一段 → **确认后** `ops_caddyfile_put` →
    `ops_gateway_reload` → 实际访问一次域名。
 6. `ops_notify_send`，`event` 用 `deploy`，说清端口、健康检查、域名。
@@ -223,6 +235,8 @@ curl -fsS http://127.0.0.1:<端口>/health
 ## 六、几条别踩的
 
 - **别把密钥写进 compose**：用同目录 `.env` 加 `${VAR}`，compose 只管路径和端口。
+- **冒烟别单发一次 curl**：容器刚起是 `health: starting`，服务还没监听，单次探测
+  必然 Connection reset，把成功的部署误判成失败。按第四节的轮询写法等它起来。
 - **别动别人的容器**：这台机器上跑着好几个项目，`docker compose down` 只能在自己
   那个目录里执行。
 - **别用 `docker rm -f` 再起**：`docker compose up -d` 会自己重建变更过的容器；

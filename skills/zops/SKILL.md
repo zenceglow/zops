@@ -3,7 +3,7 @@ name: zops
 description: 通过 ZOPS 面板的 MCP 服务器运维服务器：查看负载、Docker 容器、Caddy 网关、日志与定时任务，并在用户确认后重启容器、重载网关或改 Caddyfile。当用户提到 ZOPS、MCP 里出现 ops_* 工具、或说"服务器变慢/磁盘满/容器挂了/网站 502/证书过期/帮我看看服务器"时使用。
 description_zh: 通过 ZOPS 面板运维服务器：查看负载、Docker 容器、Caddy 网关、日志与定时任务，并在用户确认后重启容器、重载网关或改 Caddyfile。
 description_en: Operate a Linux server through your own ZOPS panel — inspect load, Docker containers, the Caddy gateway, logs and cron jobs, and restart containers, reload the gateway or edit the Caddyfile once the user approves.
-version: 0.2.59
+version: 0.2.60
 author: Zenceglow
 ---
 
@@ -183,6 +183,10 @@ author: Zenceglow
 2. **能自己解决的不问用户。** 缺 restart、日志轮转、时区、网络这些，按既有风格
    自己补上；只有会导致生产事故、或者只有用户能决定的事才停下来问，并且要带上
    "可以忽略"这个选项。
+3. **冒烟必须轮询等待。** 容器刚起是 `health: starting`，服务往往还没监听 ——
+   单发一次 curl 会 Connection reset，把成功的部署误判成失败（面板会记一笔
+   "部署失败"，其实服务好好的）。按 `references/deploy.md` 的轮询写法等它起来，
+   探不通再退出非 0。
 
 ## 不要做的事
 

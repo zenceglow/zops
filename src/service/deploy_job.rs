@@ -430,12 +430,10 @@ impl DeployJobService {
                 eprintln!("[deploy] 回写执行记录失败：{e}");
             }
 
-            // 起来了才去对容器 —— 没起来去对，只会把一个旧的同名容器绑上去。
-            let container = if status == STATUS_SUCCESS {
-                bind_container(&job_name)
-            } else {
-                None
-            };
+            // 成败都去看容器。失败时容器可能好好的（典型：脚本冒烟太早，容器
+            // health: starting 就被 curl 了一下）—— 把实际状态写进通知，别让人
+            // 对着"部署失败"三个字去回滚一个健康的服务。注意成败判定不变。
+            let container = bind_container(&job_name);
             let bound = container
                 .as_ref()
                 .map(|(name, cid)| (name.as_str(), cid.as_str()));
@@ -458,6 +456,7 @@ impl DeployJobService {
                     &actor_owned,
                     &actor_kind_owned,
                     &dir,
+                    container.as_ref(),
                 );
                 let (sent, ok) = notify.broadcast("deploy", &title, &text).await;
                 if sent > 0 {
@@ -606,9 +605,27 @@ fn deploy_script(name: &str, frontend: bool, port: u16) -> String {
         "# 有发布包就解开；二进制名要和应用名一致（和 Dockerfile 的 COPY 对齐）\nif [ -f package.tgz ]; then tar zxvf package.tgz -C ./; fi\n"
     };
     let smoke = if frontend {
-        "# 前端不发布宿主端口，冒烟直接看网关：curl -fsS https://<域名>/\n".to_string()
+        "# 冒烟走网关域名。容器刚起还没就绪，必须轮询等待，别单发一次就下结论\n\
+         ok=\"\"\n\
+         for i in $(seq 1 30); do\n\
+         \x20 if curl -fsS -m 3 https://<域名>/ >/dev/null 2>&1; then ok=1; break; fi\n\
+         \x20 sleep 2\n\
+         done\n\
+         [ -n \"$ok\" ] || { echo \"冒烟失败：网关 60 秒内没探通\"; exit 1; }\n\
+         echo \"冒烟通过\"\n"
+        .to_string()
     } else {
-        format!("# 有 /health 就探一下\ncurl -fsS http://127.0.0.1:{port}/health || true\n")
+        format!(
+            "# 冒烟：有 /health 就探它。容器刚起时是 health: starting，服务往往还没监听，\n\
+             # 单发一次 curl 会 Connection reset，把成功的部署误判成失败 —— 必须轮询等待。\n\
+             ok=\"\"\n\
+             for i in $(seq 1 30); do\n\
+             \x20 if curl -fsS -m 3 http://127.0.0.1:{port}/health >/dev/null 2>&1; then ok=1; break; fi\n\
+             \x20 sleep 2\n\
+             done\n\
+             [ -n \"$ok\" ] || {{ echo \"冒烟失败：{port} 60 秒内没探通\"; exit 1; }}\n\
+             echo \"冒烟通过\"\n"
+        )
     };
     format!(
         "{head}{unpack}docker build -t {name} .\ndocker compose up -d --build\n{smoke}"
@@ -626,6 +643,7 @@ fn build_deploy_notice(
     actor: &str,
     actor_kind: &str,
     dir: &Path,
+    container: Option<&(String, String)>,
 ) -> (String, String) {
     let ok = status == STATUS_SUCCESS;
     let who = match actor_kind {
@@ -639,14 +657,24 @@ fn build_deploy_notice(
         if ok { "成功" } else { "失败" },
         job.name
     );
+    // 失败但容器还在跑：八成是脚本里的冒烟探早了（容器刚起还没监听）。
+    // 点破这一层，人就不会去回滚一个其实健康的服务。
+    let container_line = match container {
+        Some((name, _)) if ok => format!("容器：{name} 在运行"),
+        Some((name, _)) => format!(
+            "容器：{name} 在运行 —— 服务本体可能是好的，先看是不是脚本后半段（冒烟/验证）误报"
+        ),
+        None => "容器：没有同名/同镜像的容器在运行".to_string(),
+    };
     let text = format!(
-        "服务：{}\n环境：{}\n语言：{}\n操作者：{}\n耗时：{:.1}s\n退出码：{}\n目录：{}",
+        "服务：{}\n环境：{}\n语言：{}\n操作者：{}\n耗时：{:.1}s\n退出码：{}\n{}\n目录：{}",
         job.name,
         env_label(),
         detect_stack(dir),
         who,
         duration_ms as f64 / 1000.0,
         code,
+        container_line,
         job.dir
     );
     (title, text)
