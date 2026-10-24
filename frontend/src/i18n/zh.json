@@ -814,7 +814,16 @@
     "rebuild_confirm": "「{{name}}」的令牌取不出来了，换一把同名的？agent 那边要换成新令牌。",
     "client": "给哪个客户端",
     "ops_recent": "最近：{{who}} 调用了 {{tool}}",
-    "howto": "用法只有一步：把下面任意一张卡片复制给 agent（它自带配置和技能包，接上就能干活）。"
+    "howto": "用法只有一步：把下面任意一张卡片复制给 agent（它自带配置和技能包，接上就能干活）。",
+    "my_ip": "你当前的 IP",
+    "ip_lock": "仅限本机使用",
+    "ip_lock_desc": "只有这台电脑（{{ip}}）能用这个连接调 MCP，别处拿了令牌也没用。",
+    "ip_bound": "已绑 IP {{ip}}",
+    "ip_lock_off": "IP 限制已关",
+    "ip_unlock": "关闭 IP 限制",
+    "ip_lock_again": "重新绑定本机 IP",
+    "ip_lock_confirm": "关闭 IP 限制后，任何拿到令牌的机器都能用这个连接调 MCP。确定关闭？",
+    "ip_lock_changed": "IP 限制已更新"
   },
   "screen": {
     "title": "数据大屏",

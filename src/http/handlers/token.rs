@@ -1,10 +1,12 @@
 //! Agent access tokens (used by MCP clients). Panel-authenticated management;
 //! the agent-facing verification lives in `handlers::mcp`.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
-    extract::{Extension, Query, State},
+    extract::{ConnectInfo, Extension, Query, State},
+    http::HeaderMap,
     routing::{delete, get, post},
     Json, Router,
 };
@@ -17,17 +19,30 @@ use crate::http::middleware::auth::require_perm;
 use crate::http::AppState;
 use crate::shared::{ApiResponse, AppError};
 
+fn default_ip_lock() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 pub struct CreateTokenRequest {
     #[serde(default)]
     name: String,
     #[serde(default)]
     scope: String,
+    /// IP 限制，默认开：绑定创建者当前的出口 IP，MCP 只能从这台电脑上用。
+    #[serde(default = "default_ip_lock")]
+    ip_lock: bool,
 }
 
 #[derive(Deserialize)]
 pub struct IdQuery {
     id: String,
+}
+
+#[derive(Deserialize)]
+pub struct SetIpLockRequest {
+    id: String,
+    enabled: bool,
 }
 
 async fn list(
@@ -40,13 +55,43 @@ async fn list(
 
 async fn create(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Extension(user): Extension<AuthUser>,
     Json(body): Json<CreateTokenRequest>,
 ) -> Result<Json<ApiResponse<ApiTokenCreated>>, AppError> {
     require_perm(&user, OPS_AGENT_MANAGE)?;
+    // 绑 IP 用的是服务端自己看到的地址（转发头优先），不是客户端报的 ——
+    // 客户端说自己是哪台机器不算数。
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
     Ok(Json(ApiResponse::ok(
-        state.tokens.create(&body.name, &body.scope)?,
+        state
+            .tokens
+            .create(&body.name, &body.scope, body.ip_lock, &ip)?,
     )))
+}
+
+async fn set_ip_lock(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<SetIpLockRequest>,
+) -> Result<Json<ApiResponse<ApiTokenInfo>>, AppError> {
+    require_perm(&user, OPS_AGENT_MANAGE)?;
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
+    let info = state.tokens.set_ip_lock(&body.id, body.enabled, &ip)?;
+    Ok(Json(ApiResponse::ok(info)))
+}
+
+/// 面板这边看到的调用方 IP。创建令牌的弹窗里要展示它，让用户知道
+/// "开了 IP 限制之后，agent 必须从哪里连"。
+async fn whoami_ip(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Json<ApiResponse<serde_json::Value>> {
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
+    Json(ApiResponse::ok(serde_json::json!({ "ip": ip })))
 }
 
 async fn revoke(
@@ -63,5 +108,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/list", get(list))
         .route("/create", post(create))
+        .route("/iplock", post(set_ip_lock))
+        .route("/whoami", get(whoami_ip))
         .route("/", delete(revoke))
 }

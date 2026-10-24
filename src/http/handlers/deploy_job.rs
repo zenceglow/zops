@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Extension, Query, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Extension, Query, State},
     http::HeaderMap,
     routing::{get, post, put},
     Json, Router,
@@ -122,11 +122,13 @@ async fn save_script(
 /// 成 base64 分片走 `put_file` 绕路。鉴权因此挪进 handler 自己做。
 async fn upload(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     Query(q): Query<UploadQuery>,
     body: Bytes,
 ) -> Result<Json<ApiResponse<DeployJob>>, AppError> {
-    let principal = super::mcp::resolve_principal(&state, &headers)?;
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
+    let principal = super::mcp::resolve_principal(&state, &headers, &ip)?;
     if !principal.has(OPS_DEPLOY) {
         return Err(AppError::forbidden("这个凭证没有部署权限"));
     }

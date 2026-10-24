@@ -82,7 +82,14 @@ fn bearer(headers: &HeaderMap) -> &str {
 ///
 /// 放在 handler 里而不是中间件里，是因为有些接口（MCP、产物上传）既要让 agent
 /// 用令牌调，也要让面板 UI 用 JWT 调 —— 中间件只认其中一种。
-pub(crate) fn resolve_principal(state: &AppState, headers: &HeaderMap) -> Result<Principal, AppError> {
+///
+/// `ip` 是调用方的出口 IP（转发头优先，取不到用 socket 对端）。令牌开着 IP 限制时，
+/// 只有绑定地址能通过 —— 令牌是"从这台电脑上发给 agent"的，别处来调一律拒绝。
+pub(crate) fn resolve_principal(
+    state: &AppState,
+    headers: &HeaderMap,
+    ip: &str,
+) -> Result<Principal, AppError> {
     let presented = bearer(headers);
     if presented.is_empty() {
         return Err(AppError::unauthorized("缺少 Authorization: Bearer <token>"));
@@ -93,6 +100,27 @@ pub(crate) fn resolve_principal(state: &AppState, headers: &HeaderMap) -> Result
             .tokens
             .verify(presented)?
             .ok_or_else(|| AppError::unauthorized("令牌无效或已撤销"))?;
+        if row.ip_lock_enabled && !row.ip_bound.is_empty() && row.ip_bound != ip {
+            // 被拒也要留痕：出事时得能回答"谁想进来、为什么没进来"。
+            state.audit.record(
+                &row.name,
+                "agent",
+                ip,
+                "MCP",
+                "ip_restricted",
+                403,
+                "MCP 调用被 IP 限制拒绝",
+                &format!(
+                    "令牌「{}」绑定了 IP {}，这次调用来自 {ip}",
+                    row.name, row.ip_bound
+                ),
+                0,
+            );
+            return Err(AppError::forbidden(&format!(
+                "令牌已开启 IP 限制，只允许从 {} 调用（本次来自 {ip}）。可在面板「接入 Codex」里关闭限制或重新绑定本机 IP。",
+                row.ip_bound
+            )));
+        }
         // Usage stamp is best-effort telemetry, not part of the check.
         state.tokens.touch(&row.id);
         return Ok(Principal::Token {
@@ -1115,7 +1143,7 @@ async fn mcp_post(
     body: Bytes,
 ) -> Response {
     let ip = crate::service::audit::client_ip(&headers, Some(addr));
-    let principal = match resolve_principal(&state, &headers) {
+    let principal = match resolve_principal(&state, &headers, &ip) {
         Ok(p) => p,
         Err(err) => {
             return json_response(
@@ -1204,12 +1232,14 @@ async fn mcp_get() -> Response {
 
 async fn skill(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
     // Any authenticated credential may read the skill pack. It is documentation
     // that ships in the repo, not a secret — gating it behind `ops.agent.manage`
     // would mean a read-only token could drive the MCP but not learn how to.
-    let _ = resolve_principal(&state, &headers)?;
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
+    let _ = resolve_principal(&state, &headers, &ip)?;
     Ok(Json(json!({
         "name": crate::domain::mcp::SKILL_NAME,
         "filename": "SKILL.md",
@@ -1221,9 +1251,11 @@ async fn skill(
 /// `curl -H "Authorization: Bearer ops_…" …/skill/raw > ~/.agents/skills/…`
 async fn skill_raw(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let _ = resolve_principal(&state, &headers)?;
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
+    let _ = resolve_principal(&state, &headers, &ip)?;
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
@@ -1302,6 +1334,7 @@ async fn agent_ops(
                 "id": r.id,
                 "at": r.at,
                 "actor": r.actor,
+                "ip": r.ip,
                 "tool": r.path,
                 "level": level,
                 "ok": r.status < 400,
@@ -1329,9 +1362,11 @@ pub fn skill_routes() -> Router<Arc<AppState>> {
 /// otherwise the agent gets a skill that points at a file nobody copied.
 async fn skill_troubleshooting(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let _ = resolve_principal(&state, &headers)?;
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
+    let _ = resolve_principal(&state, &headers, &ip)?;
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
@@ -1343,9 +1378,11 @@ async fn skill_troubleshooting(
 /// 部署剧本，同样由安装命令一并抓下来。
 async fn skill_deploy(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let _ = resolve_principal(&state, &headers)?;
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
+    let _ = resolve_principal(&state, &headers, &ip)?;
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],

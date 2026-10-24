@@ -7,6 +7,8 @@ import {
   Copy,
   KeyRound,
   Link2,
+  Lock,
+  LockOpen,
   MoreVertical,
   Plus,
   RefreshCw,
@@ -44,6 +46,8 @@ import {
   getAgentTools,
   listTokens,
   revokeToken,
+  setTokenIpLock,
+  whoamiIp,
   type AgentOp,
   type ApiTokenInfo,
 } from './_api';
@@ -104,6 +108,9 @@ export default function McpPage() {
   const [scope, setScope] = useState('write');
   const [client, setClient] = useState<ClientKind>('codex');
   const [busy, setBusy] = useState(false);
+  /** 创建连接时的 IP 限制：默认开 —— 令牌只在这台电脑上有用。 */
+  const [ipLock, setIpLock] = useState(true);
+  const [myIp, setMyIp] = useState('');
   /** 刚拿到的那把钥匙：令牌只显示这一次，同一个弹窗内接着展示结果。 */
   const [fresh, setFresh] = useState<(ApiTokenInfo & { token: string }) | null>(null);
   const [viewing, setViewing] = useState<ApiTokenInfo | null>(null);
@@ -132,12 +139,17 @@ export default function McpPage() {
     void getAgentOps()
       .then(setOps)
       .catch(() => setOps([]));
+    // 创建弹窗要展示「你当前的 IP」；失败就空着，创建时服务端自己会看。
+    void whoamiIp()
+      .then(setMyIp)
+      .catch(() => setMyIp(''));
   }, [refresh]);
 
   const openCreate = () => {
     setName('');
     setScope('write');
     setClient('codex');
+    setIpLock(true);
     setFresh(null);
     setCreating(true);
   };
@@ -145,7 +157,7 @@ export default function McpPage() {
   const create = async () => {
     setBusy(true);
     try {
-      const res = await createToken({ name: name.trim() || t('mcp.new'), scope });
+      const res = await createToken({ name: name.trim() || t('mcp.new'), scope, ip_lock: ipLock });
       if (!res.success || !res.data) throw new Error(res.message || t('deploy.create_failed'));
       remember(res.data.id, res.data.token);
       setFresh(res.data);
@@ -169,7 +181,12 @@ export default function McpPage() {
       const gone = await revokeToken(conn.id);
       if (!gone.success) throw new Error(gone.message || t('mcp.disconnect'));
       forget(conn.id);
-      const res = await createToken({ name: conn.name, scope: conn.scope });
+      // 重建沿用原来的 IP 限制设置；绑的 IP 换成现在这台（重建多半就是换了台机器）。
+      const res = await createToken({
+        name: conn.name,
+        scope: conn.scope,
+        ip_lock: conn.ip_lock_enabled ?? true,
+      });
       if (!res.success || !res.data) throw new Error(res.message || t('deploy.create_failed'));
       remember(res.data.id, res.data.token);
       setFresh(res.data);
@@ -197,6 +214,20 @@ export default function McpPage() {
   const copy = async (text: string) => {
     if (await copyText(text)) toast.success(t('mcp.copied'));
     else toast.error(t('mcp.copy_failed'));
+  };
+
+  /** 开/关 IP 限制。关之前问一句：关了以后令牌谁捡到都能用。 */
+  const toggleIpLock = async (conn: ApiTokenInfo) => {
+    const next = !(conn.ip_lock_enabled ?? true);
+    if (!next && !window.confirm(t('mcp.ip_lock_confirm'))) return;
+    try {
+      const res = await setTokenIpLock(conn.id, next);
+      if (!res.success) throw new Error(res.message || t('mcp.ip_lock_changed'));
+      await refresh();
+      toast.success(t('mcp.ip_lock_changed'));
+    } catch (e) {
+      toast.error(String((e as Error).message));
+    }
   };
 
   const activeCount = tokens.filter((c) => !!c.last_used_at).length;
@@ -286,6 +317,18 @@ export default function McpPage() {
                           ? t('mcp.used', { t: fmtTime(conn.last_used_at!) })
                           : t('mcp.never_used')}
                       </p>
+                      {conn.ip_bound && (
+                        <p className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          {conn.ip_lock_enabled ? (
+                            <Lock className="size-3 text-emerald-600" />
+                          ) : (
+                            <LockOpen className="size-3" />
+                          )}
+                          {conn.ip_lock_enabled
+                            ? t('mcp.ip_bound', { ip: conn.ip_bound })
+                            : t('mcp.ip_lock_off')}
+                        </p>
+                      )}
                     </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -300,6 +343,19 @@ export default function McpPage() {
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem onClick={() => setViewing(conn)}>
                           {t('mcp.view')}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => void toggleIpLock(conn)}>
+                          {conn.ip_lock_enabled ? (
+                            <>
+                              <LockOpen className="size-3.5" />
+                              {t('mcp.ip_unlock')}
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="size-3.5" />
+                              {t('mcp.ip_lock_again')}
+                            </>
+                          )}
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
@@ -415,6 +471,12 @@ export default function McpPage() {
                   <span className="w-24 shrink-0 truncate" title={op.actor}>
                     {op.actor}
                   </span>
+                  <span
+                    className="hidden w-28 shrink-0 truncate font-mono text-[11px] text-muted-foreground md:block"
+                    title={op.ip}
+                  >
+                    {op.ip || '—'}
+                  </span>
                   <Badge
                     variant={op.level === 'write' ? 'default' : 'secondary'}
                     className="h-4 shrink-0 px-1 text-[10px]"
@@ -509,6 +571,37 @@ export default function McpPage() {
                       </button>
                     ))}
                   </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>{t('mcp.ip_lock')}</Label>
+                  <div className="flex gap-2">
+                    {[
+                      { on: true, label: t('mcp.ip_lock') },
+                      { on: false, label: t('mcp.ip_lock_off') },
+                    ].map((o) => (
+                      <button
+                        key={String(o.on)}
+                        type="button"
+                        onClick={() => setIpLock(o.on)}
+                        className={cn(
+                          'flex-1 rounded-xl px-3 py-2 text-left ring-1 transition-colors',
+                          ipLock === o.on
+                            ? 'bg-primary/5 ring-primary/50'
+                            : 'ring-border/60 hover:bg-muted/50',
+                        )}
+                      >
+                        <span className="block text-sm">{o.label}</span>
+                        <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                          {o.on ? t('mcp.ip_lock_desc', { ip: myIp || '…' }) : t('mcp.ip_unlock')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  {myIp && (
+                    <p className="text-[11px] text-muted-foreground">
+                      {t('mcp.my_ip')}：<span className="font-mono">{myIp}</span>
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label>{t('mcp.client')}</Label>

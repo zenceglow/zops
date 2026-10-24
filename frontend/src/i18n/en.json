@@ -814,7 +814,16 @@
     "rebuild_confirm": "The token for “{{name}}” cannot be recovered. Issue a new one with the same name? The agent will need the new token.",
     "client": "For which client",
     "ops_recent": "latest: {{who}} called {{tool}}",
-    "howto": "One step: copy any card below into your agent. The connection carries the config and the skill pack."
+    "howto": "One step: copy any card below into your agent. The connection carries the config and the skill pack.",
+    "my_ip": "Your current IP",
+    "ip_lock": "This computer only",
+    "ip_lock_desc": "Only this computer ({{ip}}) can use this connection — a stolen token is useless elsewhere.",
+    "ip_bound": "IP bound: {{ip}}",
+    "ip_lock_off": "IP restriction off",
+    "ip_unlock": "Disable IP restriction",
+    "ip_lock_again": "Rebind to this computer",
+    "ip_lock_confirm": "With IP restriction off, any machine holding the token can drive this connection. Disable it?",
+    "ip_lock_changed": "IP restriction updated"
   },
   "screen": {
     "title": "Screen",

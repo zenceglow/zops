@@ -38,6 +38,10 @@ pub struct ApiTokenRow {
     pub permissions: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// IP 限制：开着时只有 `ip_bound` 这一个地址能用这把令牌调 MCP。
+    pub ip_lock_enabled: bool,
+    /// 创建令牌时面板看到的调用方 IP；空 = 未绑定（老令牌升级前的状态）。
+    pub ip_bound: String,
 }
 
 /// 一条操作审计。
@@ -237,14 +241,18 @@ impl Database {
             );
 
             CREATE TABLE IF NOT EXISTS api_tokens (
-                id           TEXT PRIMARY KEY NOT NULL,
-                name         TEXT NOT NULL DEFAULT '',
-                prefix       TEXT NOT NULL DEFAULT '',
-                token_hash   TEXT NOT NULL UNIQUE,
-                scope        TEXT NOT NULL DEFAULT 'read',
-                permissions  TEXT NOT NULL DEFAULT '[]',
-                created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-                last_used_at TEXT
+                id              TEXT PRIMARY KEY NOT NULL,
+                name            TEXT NOT NULL DEFAULT '',
+                prefix          TEXT NOT NULL DEFAULT '',
+                token_hash      TEXT NOT NULL UNIQUE,
+                scope           TEXT NOT NULL DEFAULT 'read',
+                permissions     TEXT NOT NULL DEFAULT '[]',
+                created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+                last_used_at    TEXT,
+                -- IP 限制：默认开。绑定的是创建令牌时面板看到的调用方 IP —— 令牌
+                -- 是「从这台电脑上发给 agent」的，换台机器（换个出口 IP）来调就该拒。
+                ip_lock_enabled INTEGER NOT NULL DEFAULT 1,
+                ip_bound        TEXT NOT NULL DEFAULT ''
             );
 
             -- 每次改接入网关配置前的快照。配置改坏了就没法回退，是这个页面最要命
@@ -429,6 +437,27 @@ impl Database {
         if !has_coords {
             conn.execute("ALTER TABLE geo_cache ADD COLUMN lat REAL NOT NULL DEFAULT 0", [])?;
             conn.execute("ALTER TABLE geo_cache ADD COLUMN lon REAL NOT NULL DEFAULT 0", [])?;
+        }
+        // api_tokens 的 IP 限制是后加的：老库没有这两列。
+        let has_ip_lock: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(api_tokens)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(|r| r.ok())
+                .collect();
+            cols.iter().any(|c| c == "ip_bound")
+        };
+        if !has_ip_lock {
+            // 老令牌默认开限制但不绑 IP（ip_bound 为空 = 未绑定），行为跟以前一样：
+            // 不会一升级就把正在用的 agent 全挡掉。面板上重新绑一下本机 IP 即可启用。
+            conn.execute(
+                "ALTER TABLE api_tokens ADD COLUMN ip_lock_enabled INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+            conn.execute(
+                "ALTER TABLE api_tokens ADD COLUMN ip_bound TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
         }
         // Promote earliest user to super_admin if none exists (upgrade path)
         let super_count: i64 = conn.query_row(
@@ -1144,7 +1173,7 @@ impl Database {
     // ── API Tokens ──
 
     const TOKEN_COLS: &'static str =
-        "id, name, prefix, token_hash, scope, permissions, created_at, last_used_at";
+        "id, name, prefix, token_hash, scope, permissions, created_at, last_used_at, ip_lock_enabled, ip_bound";
 
     fn map_token_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiTokenRow> {
         Ok(ApiTokenRow {
@@ -1156,6 +1185,8 @@ impl Database {
             permissions: row.get(5)?,
             created_at: row.get(6)?,
             last_used_at: row.get(7)?,
+            ip_lock_enabled: row.get::<_, i64>(8)? != 0,
+            ip_bound: row.get(9)?,
         })
     }
 
@@ -1167,12 +1198,23 @@ impl Database {
         token_hash: &str,
         scope: &str,
         permissions_json: &str,
+        ip_lock_enabled: bool,
+        ip_bound: &str,
     ) -> Result<ApiTokenRow> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         conn.execute(
-            "INSERT INTO api_tokens(id, name, prefix, token_hash, scope, permissions)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, name, prefix, token_hash, scope, permissions_json],
+            "INSERT INTO api_tokens(id, name, prefix, token_hash, scope, permissions, ip_lock_enabled, ip_bound)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                name,
+                prefix,
+                token_hash,
+                scope,
+                permissions_json,
+                ip_lock_enabled as i64,
+                ip_bound
+            ],
         )?;
         conn.query_row(
             &format!("SELECT {} FROM api_tokens WHERE id = ?1", Self::TOKEN_COLS),
@@ -1223,6 +1265,34 @@ impl Database {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         let n = conn.execute("DELETE FROM api_tokens WHERE id = ?1", params![id])?;
         Ok(n > 0)
+    }
+
+    /// 开关 IP 限制。重新打开时以传入的 `ip_bound`（开开关那个人当前看到的 IP）
+    /// 重新绑定；关闭时保留原绑定，方便之后再打开不用重新确认。
+    /// 返回更新后的行；令牌不存在返回 `None`。
+    pub fn set_token_ip_lock(
+        &self,
+        id: &str,
+        enabled: bool,
+        ip_bound: &str,
+    ) -> Result<Option<ApiTokenRow>> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let n = conn.execute(
+            "UPDATE api_tokens SET ip_lock_enabled = ?2,
+                    ip_bound = CASE WHEN ?2 = 1 THEN ?3 ELSE ip_bound END
+             WHERE id = ?1",
+            params![id, enabled as i64, ip_bound],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        conn.query_row(
+            &format!("SELECT {} FROM api_tokens WHERE id = ?1", Self::TOKEN_COLS),
+            params![id],
+            Self::map_token_row,
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     // ── Automation Tasks ──

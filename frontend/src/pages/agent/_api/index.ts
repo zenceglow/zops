@@ -9,6 +9,9 @@ export type ApiTokenInfo = {
   permissions: string[];
   created_at: string;
   last_used_at?: string;
+  /** IP 限制开着时，只有 `ip_bound` 能用这把令牌调 MCP。 */
+  ip_lock_enabled?: boolean;
+  ip_bound?: string;
 };
 
 /** `token` 只在创建时返回一次。 */
@@ -26,8 +29,20 @@ export function listTokens() {
   return get<ApiTokenInfo[]>('/token/list');
 }
 
-export function createToken(body: { name: string; scope: string }) {
+export function createToken(body: { name: string; scope: string; ip_lock: boolean }) {
   return post<ApiTokenCreated>('/token/create', body);
+}
+
+/** 开/关 IP 限制。重新打开时服务端会绑定「开开关的人」当前的 IP。 */
+export function setTokenIpLock(id: string, enabled: boolean) {
+  return post<ApiTokenInfo>('/token/iplock', { id, enabled });
+}
+
+/** 面板这边看到的调用方 IP —— 创建连接的弹窗里要展示它。 */
+export async function whoamiIp(): Promise<string> {
+  const res = await get<{ ip: string }>('/token/whoami');
+  if (!res.success || !res.data) throw new Error(res.message || 'Failed');
+  return res.data.ip;
 }
 
 export function revokeToken(id: string) {
@@ -47,6 +62,8 @@ export type AgentOp = {
   at: string;
   /** 令牌名 —— 哪个 agent 干的。 */
   actor: string;
+  /** 调用方的出口 IP。 */
+  ip: string;
   tool: string;
   level: 'read' | 'write';
   ok: boolean;

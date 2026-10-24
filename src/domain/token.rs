@@ -92,6 +92,12 @@ pub struct ApiTokenInfo {
     pub created_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<String>,
+    /// IP 限制是否开着。开着时只有 `ip_bound` 能用这把令牌。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ip_lock_enabled: bool,
+    /// 绑定的 IP（可能为空 = 从未绑定）。
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub ip_bound: String,
 }
 
 /// Returned exactly once, at creation time — the plaintext is never stored.
