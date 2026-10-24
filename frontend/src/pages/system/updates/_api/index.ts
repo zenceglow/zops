@@ -5,6 +5,18 @@ export interface UpdatePackage {
   current: string;
   candidate: string;
   security: boolean;
+  /** security=漏洞 / bugfix=缺陷修复 / enhancement=功能改进 / updates=常规更新 / backports=向后移植。 */
+  kind?: string;
+  /** 严重程度：critical / important / moderate / low。 */
+  severity?: string;
+  /** 一句话说明。 */
+  summary?: string;
+  /** 下载大小（字节），0 = 未知。 */
+  download_size?: number;
+  /** 安装占用（字节），0 = 未知。 */
+  installed_size?: number;
+  /** 上游发布日期 YYYY-MM-DD。 */
+  released?: string;
 }
 
 export interface UpdateReport {

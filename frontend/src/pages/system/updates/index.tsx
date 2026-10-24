@@ -76,6 +76,19 @@ export default function UpdatesPage() {
 
   const security = report?.packages.filter((p) => p.security) ?? [];
 
+  /** 1489284096 → "1.39 GB"。 */
+  const fmtSize = (n: number) => {
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let v = n;
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024;
+      i += 1;
+    }
+    return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -151,19 +164,48 @@ export default function UpdatesPage() {
                 </div>
               ) : (
                 <div className="divide-y divide-border/60">
-                  {report.packages.map((p) => (
-                    <div key={p.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-                      <span className="min-w-0 flex-1 truncate font-mono text-sm">{p.name}</span>
-                      {p.security && (
-                        <Badge variant="secondary" className="shrink-0">
-                          {t('system.patch_security_tag')}
-                        </Badge>
-                      )}
-                      <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                        {p.candidate}
-                      </span>
-                    </div>
-                  ))}
+                  {report.packages.map((p) => {
+                    const meta = [
+                      p.released ? t('system.patch_released', { d: p.released }) : '',
+                      p.download_size && p.download_size > 0
+                        ? t('system.patch_download', { s: fmtSize(p.download_size) })
+                        : '',
+                      p.installed_size && p.installed_size > 0
+                        ? t('system.patch_installed', { s: fmtSize(p.installed_size) })
+                        : '',
+                    ].filter(Boolean).join(' · ');
+                    return (
+                      <div key={p.name} className="px-4 py-2.5">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span className="min-w-0 flex-1 truncate font-mono text-sm">{p.name}</span>
+                          {(p.security || p.kind === 'security') && (
+                            <Badge variant="destructive" className="shrink-0">
+                              {t('system.patch_kind_security')}
+                            </Badge>
+                          )}
+                          {p.severity && (
+                            <Badge variant="outline" className="shrink-0 text-amber-600">
+                              {t(`system.patch_sev_${p.severity}`)}
+                            </Badge>
+                          )}
+                          {!p.security && p.kind && p.kind !== 'security' && (
+                            <Badge variant="secondary" className="shrink-0">
+                              {t(`system.patch_kind_${p.kind}`)}
+                            </Badge>
+                          )}
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                            {p.candidate}
+                          </span>
+                        </div>
+                        {(p.summary || meta) && (
+                          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                            {p.summary && <span title={p.summary}>{p.summary}</span>}
+                            {meta && <span className="font-mono">{meta}</span>}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </CardContent>
