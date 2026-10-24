@@ -129,7 +129,7 @@ pub(crate) fn resolve_principal(
             )));
         }
         // Usage stamp is best-effort telemetry, not part of the check.
-        state.tokens.touch(&row.id);
+        state.tokens.touch(&row.id, &ip);
         return Ok(Principal::Token {
             id: row.id,
             scope: row.scope,

@@ -61,6 +61,23 @@ pub struct Id64Body {
     id: i64,
 }
 
+#[derive(Deserialize)]
+pub struct RemoveWhitelistBody {
+    token_id: String,
+    ip: String,
+}
+
+/// 撤销白名单里的一个 IP（卡片上的 ×）。
+async fn remove_whitelist(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<RemoveWhitelistBody>,
+) -> Result<Json<ApiResponse<()>>, AppError> {
+    require_perm(&user, OPS_AGENT_MANAGE)?;
+    state.tokens.remove_whitelist_ip(&body.token_id, &body.ip)?;
+    Ok(Json(ApiResponse::<()>::ok_empty()))
+}
+
 /// 待审的 IP 访问申请。
 async fn list_ip_requests(
     State(state): State<Arc<AppState>>,
@@ -162,6 +179,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/iprequest/list", get(list_ip_requests))
         .route("/iprequest/allow", post(allow_ip_request))
         .route("/iprequest/deny", post(deny_ip_request))
+        .route("/whitelist", delete(remove_whitelist))
         .route("/whoami", get(whoami_ip))
         .route("/", delete(revoke))
 }

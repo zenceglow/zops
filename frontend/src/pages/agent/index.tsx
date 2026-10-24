@@ -49,6 +49,7 @@ import {
   getAgentTools,
   listIpRequests,
   listTokens,
+  removeWhitelistIp,
   revokeToken,
   setTokenIpLock,
   whoamiIp,
@@ -251,8 +252,20 @@ export default function McpPage() {
     try {
       const res = allow ? await allowIpRequest(r.id) : await denyIpRequest(r.id);
       if (!res.success) throw new Error(res.message || t('mcp.ipreq_failed'));
-      await refreshReqs();
+      await Promise.all([refreshReqs(), refresh()]);
       toast.success(t(allow ? 'mcp.ipreq_allowed' : 'mcp.ipreq_denied', { ip: r.ip }));
+    } catch (e) {
+      toast.error(String((e as Error).message));
+    }
+  };
+
+  /** 撤销白名单里的一个 IP。 */
+  const unlistIp = async (conn: ApiTokenInfo, ip: string) => {
+    try {
+      const res = await removeWhitelistIp(conn.id, ip);
+      if (!res.success) throw new Error(res.message || t('mcp.ipreq_failed'));
+      await refresh();
+      toast.success(t('mcp.ip_unlisted', { ip }));
     } catch (e) {
       toast.error(String((e as Error).message));
     }
@@ -345,16 +358,47 @@ export default function McpPage() {
                           ? t('mcp.used', { t: fmtTime(conn.last_used_at!) })
                           : t('mcp.never_used')}
                       </p>
+                      <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <KeyRound className="size-3" />
+                        <span className="font-mono">{conn.prefix}…</span>
+                        <span>·</span>
+                        {used
+                          ? t('mcp.used', { t: fmtTime(conn.last_used_at!) })
+                          : t('mcp.never_used')}
+                      </p>
+                      {/* 授权与使用一目了然：本机 + 白名单是谁、最后一次谁在调。 */}
                       {conn.ip_bound && (
-                        <p className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          {conn.ip_lock_enabled ? (
-                            <Lock className="size-3 text-emerald-600" />
-                          ) : (
-                            <LockOpen className="size-3" />
+                        <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <Lock className={cn('size-3', conn.ip_lock_enabled ? 'text-emerald-600' : 'opacity-50')} />
+                          <span className="font-mono" title={t('mcp.my_ip')}>
+                            {conn.ip_bound}
+                          </span>
+                          {conn.ip_lock_enabled === false && (
+                            <span className="text-amber-600">{t('mcp.ip_lock_off')}</span>
                           )}
-                          {conn.ip_lock_enabled
-                            ? t('mcp.ip_bound', { ip: conn.ip_bound })
-                            : t('mcp.ip_lock_off')}
+                          {(conn.ip_whitelist ?? []).map((ip) => (
+                            <span
+                              key={ip}
+                              className="inline-flex items-center gap-0.5 rounded-md bg-muted/60 px-1.5 py-px font-mono"
+                              title={t('mcp.ip_whitelist_tip')}
+                            >
+                              {ip}
+                              <button
+                                type="button"
+                                aria-label={t('mcp.ip_unlist')}
+                                onClick={() => void unlistIp(conn, ip)}
+                                className="text-muted-foreground/70 transition-colors hover:text-destructive"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </p>
+                      )}
+                      {used && conn.last_used_ip && (
+                        <p className="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <Globe className="size-3" />
+                          <span className="font-mono">{conn.last_used_ip}</span>
                         </p>
                       )}
                     </div>

@@ -9,9 +9,12 @@ export type ApiTokenInfo = {
   permissions: string[];
   created_at: string;
   last_used_at?: string;
-  /** IP 限制开着时，只有 `ip_bound` 能用这把令牌调 MCP。 */
+  /** 最后一次调用来自哪个 IP。 */
+  last_used_ip?: string;
+  /** IP 限制开着时，只有本机（ip_bound）和 `ip_whitelist` 能用这把令牌。 */
   ip_lock_enabled?: boolean;
   ip_bound?: string;
+  ip_whitelist?: string[];
 };
 
 /** `token` 只在创建时返回一次。 */
@@ -67,6 +70,11 @@ export function allowIpRequest(id: number) {
 
 export function denyIpRequest(id: number) {
   return post<void>('/token/iprequest/deny', { id });
+}
+
+/** 撤销白名单里的一个 IP。 */
+export function removeWhitelistIp(tokenId: string, ip: string) {
+  return del<void>('/token/whitelist', { token_id: tokenId, ip });
 }
 
 export function revokeToken(id: string) {

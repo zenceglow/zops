@@ -831,7 +831,10 @@
     "ipreq_allowed": "Allowed {{ip}}",
     "ipreq_denied": "Denied {{ip}}",
     "ipreq_hits": "{{hits}} requests",
-    "ipreq_failed": "Action failed"
+    "ipreq_failed": "Action failed",
+    "ip_whitelist_tip": "IP allowed via an access request — click × to revoke",
+    "ip_unlist": "Revoke this IP",
+    "ip_unlisted": "Revoked {{ip}}"
   },
   "screen": {
     "title": "Screen",

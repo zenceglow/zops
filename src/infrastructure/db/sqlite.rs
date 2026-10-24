@@ -38,6 +38,8 @@ pub struct ApiTokenRow {
     pub permissions: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// 最后一次调用来自哪个 IP —— 卡片上要能回答「现在是谁在用」。
+    pub last_used_ip: Option<String>,
     /// IP 限制：开着时只有 `ip_bound` 这一个地址能用这把令牌调 MCP。
     pub ip_lock_enabled: bool,
     /// 创建令牌时面板看到的调用方 IP；空 = 未绑定（老令牌升级前的状态）。
@@ -260,6 +262,7 @@ impl Database {
                 permissions     TEXT NOT NULL DEFAULT '[]',
                 created_at      TEXT NOT NULL DEFAULT (datetime('now')),
                 last_used_at    TEXT,
+                last_used_ip    TEXT NOT NULL DEFAULT '',
                 -- IP 限制：默认开。绑定的是创建令牌时面板看到的调用方 IP —— 令牌
                 -- 是「从这台电脑上发给 agent」的，换台机器（换个出口 IP）来调就该拒。
                 ip_lock_enabled INTEGER NOT NULL DEFAULT 1,
@@ -472,16 +475,16 @@ impl Database {
             conn.execute("ALTER TABLE geo_cache ADD COLUMN lat REAL NOT NULL DEFAULT 0", [])?;
             conn.execute("ALTER TABLE geo_cache ADD COLUMN lon REAL NOT NULL DEFAULT 0", [])?;
         }
-        // api_tokens 的 IP 限制是后加的：老库没有这两列。
-        let has_ip_lock: bool = {
+        // api_tokens 的 IP 限制是后加的：老库没有这几列。
+        let token_cols: Vec<String> = {
             let mut stmt = conn.prepare("PRAGMA table_info(api_tokens)")?;
             let cols: Vec<String> = stmt
                 .query_map([], |row| row.get::<_, String>(1))?
                 .filter_map(|r| r.ok())
                 .collect();
-            cols.iter().any(|c| c == "ip_bound")
+            cols
         };
-        if !has_ip_lock {
+        if !token_cols.iter().any(|c| c == "ip_bound") {
             // 老令牌默认开限制但不绑 IP（ip_bound 为空 = 未绑定），行为跟以前一样：
             // 不会一升级就把正在用的 agent 全挡掉。面板上重新绑一下本机 IP 即可启用。
             conn.execute(
@@ -490,6 +493,12 @@ impl Database {
             )?;
             conn.execute(
                 "ALTER TABLE api_tokens ADD COLUMN ip_bound TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !token_cols.iter().any(|c| c == "last_used_ip") {
+            conn.execute(
+                "ALTER TABLE api_tokens ADD COLUMN last_used_ip TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
         }
@@ -1207,7 +1216,7 @@ impl Database {
     // ── API Tokens ──
 
     const TOKEN_COLS: &'static str =
-        "id, name, prefix, token_hash, scope, permissions, created_at, last_used_at, ip_lock_enabled, ip_bound";
+        "id, name, prefix, token_hash, scope, permissions, created_at, last_used_at, last_used_ip, ip_lock_enabled, ip_bound";
 
     fn map_token_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiTokenRow> {
         Ok(ApiTokenRow {
@@ -1219,8 +1228,9 @@ impl Database {
             permissions: row.get(5)?,
             created_at: row.get(6)?,
             last_used_at: row.get(7)?,
-            ip_lock_enabled: row.get::<_, i64>(8)? != 0,
-            ip_bound: row.get(9)?,
+            last_used_ip: row.get(8)?,
+            ip_lock_enabled: row.get::<_, i64>(9)? != 0,
+            ip_bound: row.get(10)?,
         })
     }
 
@@ -1286,11 +1296,11 @@ impl Database {
 
     /// Best-effort "last seen" stamp. Failure must never break a tool call,
     /// so callers ignore the result.
-    pub fn touch_api_token(&self, id: &str) -> Result<()> {
+    pub fn touch_api_token(&self, id: &str, ip: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         conn.execute(
-            "UPDATE api_tokens SET last_used_at = datetime('now') WHERE id = ?1",
-            params![id],
+            "UPDATE api_tokens SET last_used_at = datetime('now'), last_used_ip = ?2 WHERE id = ?1",
+            params![id, ip],
         )?;
         Ok(())
     }
@@ -1413,6 +1423,29 @@ impl Database {
     pub fn deny_token_ip_request(&self, id: i64) -> Result<bool> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         let n = conn.execute("DELETE FROM token_ip_requests WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    /// 令牌的白名单：token_id → IP 列表。卡片上要展示「当前授权了哪些 IP」。
+    pub fn list_token_whitelist(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let mut stmt = conn
+            .prepare("SELECT token_id, ip FROM token_ip_whitelist ORDER BY created_at ASC")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// 从白名单移除一个 IP（面板卡片上的 ×）。
+    pub fn remove_token_whitelist_ip(&self, token_id: &str, ip: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let n = conn.execute(
+            "DELETE FROM token_ip_whitelist WHERE token_id = ?1 AND ip = ?2",
+            params![token_id, ip],
+        )?;
         Ok(n > 0)
     }
 

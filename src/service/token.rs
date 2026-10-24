@@ -18,7 +18,8 @@ impl TokenService {
 
     pub fn list(&self) -> Result<Vec<ApiTokenInfo>, AppError> {
         let rows = self.db.list_api_tokens().map_err(AppError::from)?;
-        Ok(rows.iter().map(to_info).collect())
+        let whitelist = self.db.list_token_whitelist().map_err(AppError::from)?;
+        Ok(rows.iter().map(|r| to_info_with(r, &whitelist)).collect())
     }
 
     /// Creates a token and returns the plaintext **once**. After this call the
@@ -95,8 +96,8 @@ impl TokenService {
     }
 
     /// Fire-and-forget usage stamp; never fails the request.
-    pub fn touch(&self, id: &str) {
-        let _ = self.db.touch_api_token(id);
+    pub fn touch(&self, id: &str, ip: &str) {
+        let _ = self.db.touch_api_token(id, ip);
     }
 
     /// 开/关 IP 限制。`enabled=true` 时以 `ip`（操作者当前的出口 IP）重新绑定。
@@ -150,9 +151,23 @@ impl TokenService {
     pub fn ip_whitelisted(&self, token_id: &str, ip: &str) -> bool {
         self.db.token_ip_whitelisted(token_id, ip).unwrap_or(false)
     }
+
+    /// 从白名单移除一个 IP（撤销授权）。
+    pub fn remove_whitelist_ip(&self, token_id: &str, ip: &str) -> Result<(), AppError> {
+        self.db
+            .remove_token_whitelist_ip(token_id, ip)
+            .map_err(AppError::from)?;
+        Ok(())
+    }
 }
 
 pub fn to_info(row: &ApiTokenRow) -> ApiTokenInfo {
+    to_info_with(row, &[])
+}
+
+/// `whitelist` 是 (token_id, ip) 的全量清单，这里按令牌分出来 —— 令牌就几张卡片，
+/// 一次全读比每张卡查一遍省事。
+fn to_info_with(row: &ApiTokenRow, whitelist: &[(String, String)]) -> ApiTokenInfo {
     ApiTokenInfo {
         id: row.id.clone(),
         name: row.name.clone(),
@@ -161,8 +176,14 @@ pub fn to_info(row: &ApiTokenRow) -> ApiTokenInfo {
         permissions: permissions_for_scope(&row.scope),
         created_at: row.created_at.clone(),
         last_used_at: row.last_used_at.clone(),
+        last_used_ip: row.last_used_ip.clone(),
         ip_lock_enabled: row.ip_lock_enabled,
         ip_bound: row.ip_bound.clone(),
+        ip_whitelist: whitelist
+            .iter()
+            .filter(|(tid, _)| tid == &row.id)
+            .map(|(_, ip)| ip.clone())
+            .collect(),
     }
 }
 
