@@ -46,8 +46,7 @@ pub struct ApiTokenRow {
 
 /// 一条操作审计。
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct AuditRow {
-    pub id: i64,
+pub struct AuditRow {    pub id: i64,
     pub at: String,
     pub actor: String,
     /// user | agent
@@ -59,6 +58,18 @@ pub struct AuditRow {
     pub summary: String,
     pub detail: String,
     pub duration_ms: i64,
+}
+
+/// 一条待审的 IP 访问申请。`token_name` 是 JOIN 出来的显示名。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TokenIpRequestRow {
+    pub id: i64,
+    pub token_id: String,
+    pub token_name: String,
+    pub ip: String,
+    pub hits: i64,
+    pub first_seen: String,
+    pub last_seen: String,
 }
 
 /// 回收站里的一项。
@@ -253,6 +264,29 @@ impl Database {
                 -- 是「从这台电脑上发给 agent」的，换台机器（换个出口 IP）来调就该拒。
                 ip_lock_enabled INTEGER NOT NULL DEFAULT 1,
                 ip_bound        TEXT NOT NULL DEFAULT ''
+            );
+
+            -- 用户点过「允许」的 IP。令牌的 IP 白名单：本机（ip_bound）之外，
+            -- 这些地址也能用这把令牌调 MCP。
+            CREATE TABLE IF NOT EXISTS token_ip_whitelist (
+                token_id   TEXT NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+                ip         TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE (token_id, ip)
+            );
+
+            -- 陌生 IP 的访问申请。IP 限制开着时，非本机、非白名单的调用会在这里
+            -- 挂一条待审记录（每次请求都刷新 last_seen 和 hits），等用户在 MCP 页
+            -- 上点允许 / 拒绝。允许 → 进白名单并删掉申请；拒绝 → 删掉申请，客户端
+            -- 再来请求时会重新出现。
+            CREATE TABLE IF NOT EXISTS token_ip_requests (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                token_id   TEXT NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+                ip         TEXT NOT NULL,
+                hits       INTEGER NOT NULL DEFAULT 1,
+                first_seen TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                last_seen  TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                UNIQUE (token_id, ip)
             );
 
             -- 每次改接入网关配置前的快照。配置改坏了就没法回退，是这个页面最要命
@@ -1293,6 +1327,93 @@ impl Database {
         )
         .optional()
         .map_err(Into::into)
+    }
+
+    // ── 令牌 IP 白名单 / 访问申请 ──
+
+    pub fn token_ip_whitelisted(&self, token_id: &str, ip: &str) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM token_ip_whitelist WHERE token_id = ?1 AND ip = ?2",
+            params![token_id, ip],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 挂一条待审的访问申请；同一个 (令牌, IP) 只有一条，每次请求刷新计数和时间。
+    pub fn upsert_token_ip_request(&self, token_id: &str, ip: &str) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        conn.execute(
+            "INSERT INTO token_ip_requests(token_id, ip) VALUES(?1, ?2)
+             ON CONFLICT(token_id, ip) DO UPDATE SET
+               hits = hits + 1,
+               last_seen = datetime('now', 'localtime')",
+            params![token_id, ip],
+        )?;
+        Ok(())
+    }
+
+    /// 待审申请，最新的排前面。令牌可能已被删（外键级联会带着删，这里 JOIN 只是保险）。
+    pub fn list_token_ip_requests(&self, limit: i64) -> Result<Vec<TokenIpRequestRow>> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.token_id, COALESCE(t.name, r.token_id), r.ip, r.hits, r.first_seen, r.last_seen
+             FROM token_ip_requests r LEFT JOIN api_tokens t ON t.id = r.token_id
+             ORDER BY r.last_seen DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.clamp(1, 200)], |row| {
+            Ok(TokenIpRequestRow {
+                id: row.get(0)?,
+                token_id: row.get(1)?,
+                token_name: row.get(2)?,
+                ip: row.get(3)?,
+                hits: row.get(4)?,
+                first_seen: row.get(5)?,
+                last_seen: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// 允许：IP 进白名单，申请出队。
+    pub fn allow_token_ip_request(&self, id: i64) -> Result<Option<TokenIpRequestRow>> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let row = conn
+            .query_row(
+                "SELECT r.token_id, r.ip FROM token_ip_requests r WHERE r.id = ?1",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((token_id, ip)) = row else {
+            return Ok(None);
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO token_ip_whitelist(token_id, ip) VALUES(?1, ?2)",
+            params![token_id, ip],
+        )?;
+        conn.execute("DELETE FROM token_ip_requests WHERE id = ?1", params![id])?;
+        Ok(Some(TokenIpRequestRow {
+            id,
+            token_id,
+            token_name: String::new(),
+            ip,
+            hits: 0,
+            first_seen: String::new(),
+            last_seen: String::new(),
+        }))
+    }
+
+    /// 拒绝：申请出队。客户端再发起请求时会重新挂上来。
+    pub fn deny_token_ip_request(&self, id: i64) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let n = conn.execute("DELETE FROM token_ip_requests WHERE id = ?1", params![id])?;
+        Ok(n > 0)
     }
 
     // ── Automation Tasks ──

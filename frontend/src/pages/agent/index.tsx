@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Globe,
   KeyRound,
   Link2,
   Lock,
@@ -41,15 +42,19 @@ import { toast } from '../../components/ui/sonner';
 import useMcpConnections from '../../stores/mcp-connections.store';
 import { CapabilityGrid, type AgentTool } from './_components/capability-grid';
 import {
+  allowIpRequest,
   createToken,
+  denyIpRequest,
   getAgentOps,
   getAgentTools,
+  listIpRequests,
   listTokens,
   revokeToken,
   setTokenIpLock,
   whoamiIp,
   type AgentOp,
   type ApiTokenInfo,
+  type IpRequest,
 } from './_api';
 
 type ClientKind = 'codex' | 'json';
@@ -99,6 +104,8 @@ export default function McpPage() {
   const [tokens, setTokens] = useState<ApiTokenInfo[]>([]);
   const [tools, setTools] = useState<AgentTool[]>([]);
   const [ops, setOps] = useState<AgentOp[]>([]);
+  /** 待审的 IP 访问申请：陌生 IP 每调一次 MCP 就会在这里挂一条。 */
+  const [ipReqs, setIpReqs] = useState<IpRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [showOps, setShowOps] = useState(false);
   const [opsFilter, setOpsFilter] = useState<'all' | 'write'>('all');
@@ -129,6 +136,11 @@ export default function McpPage() {
     if (res.success && res.data) setTokens(res.data);
   }, []);
 
+  const refreshReqs = useCallback(async () => {
+    const res = await listIpRequests();
+    if (res.success && res.data) setIpReqs(res.data);
+  }, []);
+
   useEffect(() => {
     refresh()
       .catch(() => toast.error(t('mcp.load_failed')))
@@ -143,7 +155,11 @@ export default function McpPage() {
     void whoamiIp()
       .then(setMyIp)
       .catch(() => setMyIp(''));
-  }, [refresh]);
+    // 申请是 agent 请求时挂上来的，页面定时看一眼 —— 不用用户手动刷。
+    void refreshReqs().catch(() => {});
+    const poll = setInterval(() => void refreshReqs().catch(() => {}), 10_000);
+    return () => clearInterval(poll);
+  }, [refresh, refreshReqs]);
 
   const openCreate = () => {
     setName('');
@@ -225,6 +241,18 @@ export default function McpPage() {
       if (!res.success) throw new Error(res.message || t('mcp.ip_lock_changed'));
       await refresh();
       toast.success(t('mcp.ip_lock_changed'));
+    } catch (e) {
+      toast.error(String((e as Error).message));
+    }
+  };
+
+  /** 审批一条访问申请：允许 = 该 IP 进连接的白名单；拒绝 = 先挡掉。 */
+  const decideRequest = async (r: IpRequest, allow: boolean) => {
+    try {
+      const res = allow ? await allowIpRequest(r.id) : await denyIpRequest(r.id);
+      if (!res.success) throw new Error(res.message || t('mcp.ipreq_failed'));
+      await refreshReqs();
+      toast.success(t(allow ? 'mcp.ipreq_allowed' : 'mcp.ipreq_denied', { ip: r.ip }));
     } catch (e) {
       toast.error(String((e as Error).message));
     }
@@ -422,7 +450,49 @@ export default function McpPage() {
         </>
       )}
 
-      {/* ③ 活动：默认一行，点开才是完整流水 */}
+      {/* ③ 访问申请：陌生 IP 来调 MCP，等一个允许 / 拒绝。没有就不占地方。 */}
+      {ipReqs.length > 0 && (
+        <div className="rounded-2xl bg-card px-4 py-3 ring-1 ring-amber-500/50">
+          <div className="flex items-center gap-2">
+            <Globe className="size-4 text-amber-600" />
+            <p className="text-sm font-medium">{t('mcp.ipreq_title')}</p>
+            <Badge variant="default" className="h-4 px-1 text-[10px]">
+              {ipReqs.length}
+            </Badge>
+          </div>
+          <p className="mt-1 text-[11px] text-muted-foreground">{t('mcp.ipreq_desc')}</p>
+          <ul className="mt-3 divide-y divide-border/60 border-t border-border/60">
+            {ipReqs.map((r) => (
+              <li key={r.id} className="flex items-center gap-3 py-2 text-xs">
+                <span className="w-36 shrink-0 text-muted-foreground">{r.last_seen}</span>
+                <span className="w-24 shrink-0 truncate" title={r.token_name}>
+                  {r.token_name}
+                </span>
+                <span className="shrink-0 font-mono">{r.ip}</span>
+                <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:block">
+                  {t('mcp.ipreq_hits', { hits: r.hits })}
+                </span>
+                <span className="ml-auto flex items-center gap-2">
+                  <Button size="sm" onClick={() => void decideRequest(r, true)}>
+                    <Check />
+                    {t('mcp.ipreq_allow')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-destructive"
+                    onClick={() => void decideRequest(r, false)}
+                  >
+                    {t('mcp.ipreq_deny')}
+                  </Button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* ④ 活动：默认一行，点开才是完整流水 */}
       <div className="rounded-2xl bg-card px-4 py-3 ring-1 ring-border/60">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <button

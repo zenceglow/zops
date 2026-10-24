@@ -823,7 +823,15 @@
     "ip_unlock": "Disable IP restriction",
     "ip_lock_again": "Rebind to this computer",
     "ip_lock_confirm": "With IP restriction off, any machine holding the token can drive this connection. Disable it?",
-    "ip_lock_changed": "IP restriction updated"
+    "ip_lock_changed": "IP restriction updated",
+    "ipreq_title": "Access requests",
+    "ipreq_desc": "An unknown IP is calling MCP with your connection. Allow adds it to that connection's IP whitelist; deny drops it — it will reappear if it asks again.",
+    "ipreq_allow": "Allow",
+    "ipreq_deny": "Deny",
+    "ipreq_allowed": "Allowed {{ip}}",
+    "ipreq_denied": "Denied {{ip}}",
+    "ipreq_hits": "{{hits}} requests",
+    "ipreq_failed": "Action failed"
   },
   "screen": {
     "title": "Screen",

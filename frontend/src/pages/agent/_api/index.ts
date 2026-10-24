@@ -45,6 +45,30 @@ export async function whoamiIp(): Promise<string> {
   return res.data.ip;
 }
 
+/** 一条待审的 IP 访问申请。 */
+export type IpRequest = {
+  id: number;
+  token_id: string;
+  token_name: string;
+  ip: string;
+  /** 这个 IP 来请求过几次。 */
+  hits: number;
+  first_seen: string;
+  last_seen: string;
+};
+
+export function listIpRequests(limit = 50) {
+  return get<IpRequest[]>('/token/iprequest/list', { limit });
+}
+
+export function allowIpRequest(id: number) {
+  return post<void>('/token/iprequest/allow', { id });
+}
+
+export function denyIpRequest(id: number) {
+  return post<void>('/token/iprequest/deny', { id });
+}
+
 export function revokeToken(id: string) {
   return del('/token', { id });
 }

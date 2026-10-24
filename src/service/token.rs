@@ -108,6 +108,48 @@ impl TokenService {
         row.map(|r| to_info(&r))
             .ok_or_else(|| AppError::not_found("令牌不存在或已删除"))
     }
+
+    // ── 访问申请 / IP 白名单 ──
+
+    /// 陌生 IP 来调令牌：挂一条待审申请（fire-and-forget，别影响主流程）。
+    pub fn record_ip_request(&self, token_id: &str, ip: &str) {
+        if let Err(e) = self.db.upsert_token_ip_request(token_id, ip) {
+            tracing::warn!("记访问申请失败: {e}");
+        }
+    }
+
+    pub fn list_ip_requests(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<crate::infrastructure::db::TokenIpRequestRow>, AppError> {
+        self.db
+            .list_token_ip_requests(limit)
+            .map_err(AppError::from)
+    }
+
+    /// 允许：IP 进白名单，申请出队。
+    pub fn allow_ip_request(
+        &self,
+        id: i64,
+    ) -> Result<crate::infrastructure::db::TokenIpRequestRow, AppError> {
+        self.db
+            .allow_token_ip_request(id)
+            .map_err(AppError::from)?
+            .ok_or_else(|| AppError::not_found("申请不存在或已处理"))
+    }
+
+    /// 拒绝：申请出队。客户端再发起请求时会重新出现。
+    pub fn deny_ip_request(&self, id: i64) -> Result<(), AppError> {
+        if !self.db.deny_token_ip_request(id).map_err(AppError::from)? {
+            return Err(AppError::not_found("申请不存在或已处理"));
+        }
+        Ok(())
+    }
+
+    /// 这个 (令牌, IP) 是否在白名单里。
+    pub fn ip_whitelisted(&self, token_id: &str, ip: &str) -> bool {
+        self.db.token_ip_whitelisted(token_id, ip).unwrap_or(false)
+    }
 }
 
 pub fn to_info(row: &ApiTokenRow) -> ApiTokenInfo {
@@ -220,5 +262,38 @@ mod tests {
         .unwrap();
         let row = svc.verify(&plain).unwrap().unwrap();
         assert!(row.ip_lock_enabled && row.ip_bound.is_empty());
+    }
+
+    /// 陌生 IP 请求 → 挂申请；允许 → 进白名单；拒绝 → 出队，再来会重新挂上。
+    #[test]
+    fn 访问申请的允许与拒绝() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).unwrap());
+        let svc = TokenService::new(db);
+        let created = svc.create("桌面", "read", true, "1.2.3.4").unwrap().info;
+
+        // 本机自动放行，白名单也查得出。
+        assert!(!svc.ip_whitelisted(&created.id, "1.2.3.4"), "本机不在白名单里，靠 ip_bound 放行");
+
+        // 陌生 IP 连来两次 → 一条申请、计数 2。
+        svc.record_ip_request(&created.id, "9.9.9.9");
+        svc.record_ip_request(&created.id, "9.9.9.9");
+        let reqs = svc.list_ip_requests(50).unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].ip, "9.9.9.9");
+        assert_eq!(reqs[0].token_name, "桌面");
+        assert_eq!(reqs[0].hits, 2);
+
+        // 拒绝：出队。再来一次会重新挂上。
+        svc.deny_ip_request(reqs[0].id).unwrap();
+        assert!(svc.list_ip_requests(50).unwrap().is_empty());
+        svc.record_ip_request(&created.id, "9.9.9.9");
+        let reqs = svc.list_ip_requests(50).unwrap();
+        assert_eq!(reqs.len(), 1);
+
+        // 允许：进白名单，申请出队。
+        let done = svc.allow_ip_request(reqs[0].id).unwrap();
+        assert_eq!(done.ip, "9.9.9.9");
+        assert!(svc.ip_whitelisted(&created.id, "9.9.9.9"));
+        assert!(svc.list_ip_requests(50).unwrap().is_empty());
     }
 }

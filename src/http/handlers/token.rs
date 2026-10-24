@@ -17,6 +17,7 @@ use crate::domain::permission::OPS_AGENT_MANAGE;
 use crate::domain::token::{ApiTokenCreated, ApiTokenInfo};
 use crate::http::middleware::auth::require_perm;
 use crate::http::AppState;
+use crate::infrastructure::db::TokenIpRequestRow;
 use crate::shared::{ApiResponse, AppError};
 
 fn default_ip_lock() -> bool {
@@ -40,9 +41,58 @@ pub struct IdQuery {
 }
 
 #[derive(Deserialize)]
+pub struct LimitQuery {
+    #[serde(default = "default_limit")]
+    limit: i64,
+}
+
+fn default_limit() -> i64 {
+    50
+}
+
+#[derive(Deserialize)]
 pub struct SetIpLockRequest {
     id: String,
     enabled: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Id64Body {
+    id: i64,
+}
+
+/// 待审的 IP 访问申请。
+async fn list_ip_requests(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<LimitQuery>,
+) -> Result<Json<ApiResponse<Vec<TokenIpRequestRow>>>, AppError> {
+    require_perm(&user, OPS_AGENT_MANAGE)?;
+    Ok(Json(ApiResponse::ok(
+        state.tokens.list_ip_requests(q.limit)?,
+    )))
+}
+
+/// 允许：IP 进该连接的白名单。
+async fn allow_ip_request(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<Id64Body>,
+) -> Result<Json<ApiResponse<()>>, AppError> {
+    require_perm(&user, OPS_AGENT_MANAGE)?;
+    state.tokens.allow_ip_request(body.id)?;
+    Ok(Json(ApiResponse::<()>::ok_empty()))
+}
+
+/// 拒绝：申请出队；客户端再发起请求时会重新出现。
+async fn deny_ip_request(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<Id64Body>,
+) -> Result<Json<ApiResponse<()>>, AppError> {
+    require_perm(&user, OPS_AGENT_MANAGE)?;
+    state.tokens.deny_ip_request(body.id)?;
+    Ok(Json(ApiResponse::<()>::ok_empty()))
 }
 
 async fn list(
@@ -109,6 +159,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/list", get(list))
         .route("/create", post(create))
         .route("/iplock", post(set_ip_lock))
+        .route("/iprequest/list", get(list_ip_requests))
+        .route("/iprequest/allow", post(allow_ip_request))
+        .route("/iprequest/deny", post(deny_ip_request))
         .route("/whoami", get(whoami_ip))
         .route("/", delete(revoke))
 }

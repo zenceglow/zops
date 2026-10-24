@@ -823,7 +823,15 @@
     "ip_unlock": "关闭 IP 限制",
     "ip_lock_again": "重新绑定本机 IP",
     "ip_lock_confirm": "关闭 IP 限制后，任何拿到令牌的机器都能用这个连接调 MCP。确定关闭？",
-    "ip_lock_changed": "IP 限制已更新"
+    "ip_lock_changed": "IP 限制已更新",
+    "ipreq_title": "访问申请",
+    "ipreq_desc": "陌生 IP 正在用你的连接调 MCP。允许后它进入该连接的 IP 白名单；拒绝后它再请求会重新出现在这里。",
+    "ipreq_allow": "允许",
+    "ipreq_deny": "拒绝",
+    "ipreq_allowed": "已允许 {{ip}} 调用",
+    "ipreq_denied": "已拒绝 {{ip}}",
+    "ipreq_hits": "请求 {{hits}} 次",
+    "ipreq_failed": "操作失败"
   },
   "screen": {
     "title": "数据大屏",

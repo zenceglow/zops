@@ -100,25 +100,32 @@ pub(crate) fn resolve_principal(
             .tokens
             .verify(presented)?
             .ok_or_else(|| AppError::unauthorized("令牌无效或已撤销"))?;
-        if row.ip_lock_enabled && !row.ip_bound.is_empty() && row.ip_bound != ip {
+        // IP 限制：本机（创建时绑定的 ip_bound）自动放行，白名单里的也放行；
+        // 其它 IP 拒绝，同时挂一条「访问申请」到 MCP 页，等用户允许 / 拒绝。
+        if row.ip_lock_enabled
+            && !row.ip_bound.is_empty()
+            && row.ip_bound != ip
+            && !state.tokens.ip_whitelisted(&row.id, &ip)
+        {
+            state.tokens.record_ip_request(&row.id, &ip);
             // 被拒也要留痕：出事时得能回答"谁想进来、为什么没进来"。
             state.audit.record(
                 &row.name,
                 "agent",
-                ip,
+                &ip,
                 "MCP",
                 "ip_restricted",
                 403,
                 "MCP 调用被 IP 限制拒绝",
                 &format!(
-                    "令牌「{}」绑定了 IP {}，这次调用来自 {ip}",
+                    "令牌「{}」绑定了 IP {}，这次调用来自 {ip}（已挂访问申请）",
                     row.name, row.ip_bound
                 ),
                 0,
             );
             return Err(AppError::forbidden(&format!(
-                "令牌已开启 IP 限制，只允许从 {} 调用（本次来自 {ip}）。可在面板「接入 Codex」里关闭限制或重新绑定本机 IP。",
-                row.ip_bound
+                "令牌已开启 IP 限制，{} 不在允许名单里（本机为 {}）。可在面板「接入 Codex」的访问申请里允许这个 IP。",
+                ip, row.ip_bound
             )));
         }
         // Usage stamp is best-effort telemetry, not part of the check.
