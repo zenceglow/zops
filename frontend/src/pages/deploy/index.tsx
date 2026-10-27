@@ -29,6 +29,7 @@ import {
   DialogTitle,
 } from '../../components/ui/dialog';
 import { toast } from '../../components/ui/sonner';
+import { DockerMissingHint } from '../../components/docker-missing-hint';
 import { cn } from '../../lib/utils';
 import {
   createJob,
@@ -341,6 +342,7 @@ export default function DeployPage() {
 
   return (
     <div className="space-y-6">
+      <DockerMissingHint />
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{t('deploy.title')}</h1>

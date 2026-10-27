@@ -19,6 +19,7 @@ import {
 import { Skeleton } from '../../components/ui/skeleton';
 import { toast } from '../../components/ui/sonner';
 import { cn } from '../../lib/utils';
+import { DockerMissingHint } from '../../components/docker-missing-hint';
 import { SectionTitle } from '../monitor/_components/section-title';
 import { CleanupDialog } from '../monitor/_components/cleanup-dialog';
 import { ConfirmDialog } from './_components/confirm-dialog';
@@ -149,6 +150,7 @@ export default function DockerPage() {
 
   return (
     <div className="space-y-7">
+      <DockerMissingHint />
       <div className="flex flex-wrap items-end gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{t('docker.title')}</h1>

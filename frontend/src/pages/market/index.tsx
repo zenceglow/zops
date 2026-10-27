@@ -6,6 +6,7 @@ import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
 import { Skeleton } from '../../components/ui/skeleton';
 import { cn } from '../../lib/utils';
+import { DockerMissingHint } from '../../components/docker-missing-hint';
 import { fetchApps, localized, type MarketApp } from './_api';
 import { AppIcon } from './_components/app-icon';
 import { InstallDialog } from './_components/install-dialog';
@@ -63,6 +64,7 @@ export default function MarketPage() {
 
   return (
     <div className="space-y-5">
+      <DockerMissingHint />
       <PageHeader
         title={t('market.title')}
         subtitle={t('market.subtitle')}

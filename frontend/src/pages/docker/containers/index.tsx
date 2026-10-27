@@ -7,6 +7,7 @@ import { Badge } from '../../../components/ui/badge';
 import { Card, CardContent } from '../../../components/ui/card';
 import { Skeleton } from '../../../components/ui/skeleton';
 import { toast } from '../../../components/ui/sonner';
+import { DockerMissingHint } from '../../../components/docker-missing-hint';
 import { ConfirmDialog } from '../_components/confirm-dialog';
 import { containerAction } from '../_api';
 import type { ContainerInfo } from '../../../pages/monitor/_api/types';
@@ -70,13 +71,7 @@ export default function Page() {
           ))}
         </div>
       ) : !docker?.available ? (
-        <Card>
-          <CardContent className="py-12 text-center">
-            <Server className="mx-auto mb-3 size-8 text-muted-foreground opacity-40" />
-            <p className="text-sm text-muted-foreground">{t('docker.not_installed')}</p>
-            <p className="mt-1 text-xs text-muted-foreground/70">{t('docker.install_hint')}</p>
-          </CardContent>
-        </Card>
+        <DockerMissingHint />
       ) : containers.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center">

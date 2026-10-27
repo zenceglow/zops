@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Skeleton } from '../../components/ui/skeleton';
+import { DockerMissingHint } from '../../components/docker-missing-hint';
 import useUserStore from '../../stores/user.store';
 import { formatBytes, formatUptime, useMonitor } from './_hooks/use-monitor';
 import { ContainerGrid } from './_components/container-grid';
@@ -131,6 +132,7 @@ export default function MonitorPage() {
       {/* 入口紧挨着 Servers：一个是"外面从哪进"，一个是"进来之后落在哪个进程"，
           摆在一起才连得起来。 */}
       <GatewayEntry {...gateway} />
+      {dockerSt && !dockerSt.available && <DockerMissingHint />}
       {dockerSt?.available && <ContainerGrid containers={containers} />}
     </div>
   );
