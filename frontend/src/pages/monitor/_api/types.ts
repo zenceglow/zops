@@ -35,6 +35,10 @@ export interface ContainerInfo {
 export interface DockerStatus {
   available: boolean;
   version: string;
+  /** `docker compose`（v2 插件）在不在 —— 发行版的 docker.io 不带它。 */
+  compose_available: boolean;
+  /** 形如 `v2.29.7`；不可用时为空串。 */
+  compose_version: string;
 }
 
 export interface MonitorData {

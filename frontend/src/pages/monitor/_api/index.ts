@@ -17,7 +17,9 @@ export async function fetchMonitorData() {
   if (!sys.success || !sys.data) throw new Error(sys.message || 'Failed to load system');
 
   const dockerSt: DockerStatus =
-    docker.success && docker.data ? docker.data : { available: false, version: '' };
+    docker.success && docker.data
+      ? docker.data
+      : { available: false, version: '', compose_available: false, compose_version: '' };
 
   return {
     sys: sys.data,

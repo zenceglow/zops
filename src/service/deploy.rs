@@ -482,6 +482,19 @@ async fn run_compose(dir: &Path, args: &[&str]) -> Result<(Option<i32>, String),
 
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
+    // `docker compose` 不存在时 docker 只甩一句 "docker: 'compose' is not a docker
+    // command" —— 对用户等于没说。补一句"缺什么、去哪装"，别让人去猜。
+    if !out.status.success()
+        && (text.contains("is not a docker command")
+            || text.contains("compose: command not found")
+            || text.contains("unknown command"))
+    {
+        text.insert_str(
+            0,
+            "这台机器缺 Docker Compose 插件（docker compose 不存在）。\
+             任意页面顶部的提示里点「安装 Compose 插件」，装完再部署。\n\n",
+        );
+    }
     Ok((out.status.code(), tail_lines(&text, MAX_OUTPUT_LINES)))
 }
 

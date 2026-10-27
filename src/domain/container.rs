@@ -23,10 +23,18 @@ pub struct ContainerList {
     pub containers: Vec<ContainerDto>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct DockerStatus {
     pub available: bool,
     pub version: String,
+    /// `docker compose`（v2 插件）在不在。
+    ///
+    /// 光看 `available` 不够：发行版仓库的 `docker.io` / `docker` 只装引擎，不带
+    /// compose 插件，于是"容器列表一切正常、点部署就报未知命令"。这两个字段就是
+    /// 为了让界面能提前说清楚缺什么。
+    pub compose_available: bool,
+    /// 形如 `v2.29.7`；不可用时为空串。
+    pub compose_version: String,
 }
 
 /// 一个镜像。字段跟着 `docker images` 那几列走，够用就行。

@@ -14,10 +14,20 @@ impl ContainerService {
         Self { docker }
     }
 
+    /// 引擎 + compose 插件是否就绪。
+    ///
+    /// 没装引擎时不再往下问 compose：那只会多 spawn 两个必然失败的进程。装引擎
+    /// 但缺插件的机器正是要能被单独识别出来的那一类。
     pub fn status(&self) -> DockerStatus {
+        if !DockerClient::is_available() {
+            return DockerStatus::default();
+        }
+        let compose_version = DockerClient::compose_version();
         DockerStatus {
-            available: DockerClient::is_available(),
-            version: DockerClient::version(),
+            available: true,
+            version: DockerClient::server_version(),
+            compose_available: !compose_version.is_empty(),
+            compose_version,
         }
     }
 

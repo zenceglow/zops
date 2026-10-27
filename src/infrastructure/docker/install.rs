@@ -323,6 +323,21 @@ fn distro_install(sink: &Sink) -> Result<(), String> {
     Err("这台机器没有 apt-get / dnf / yum".into())
 }
 
+/// 只补 Compose 插件（引擎已经在跑、只是缺插件时用）。
+///
+/// 面板单独给这个动作，是因为最常见的现场不是"没装 Docker"，而是"装了个不带
+/// compose 的 Docker"——容器列表看着好好的，一点部署就报未知命令。
+pub fn install_compose(sink: &Sink) -> Result<String, String> {
+    if running_version(sink).is_none() {
+        return Err("Docker 没在运行，先装 Docker（或 systemctl start docker）再补 Compose".into());
+    }
+    ensure_compose(sink)?;
+    let v = compose_version(sink).unwrap_or_default();
+    Ok(format!(
+        "Compose 插件 {v} 已就绪，部署和应用市场可以用了。"
+    ))
+}
+
 /// 确认 `docker compose` 可用；缺了就补装 compose 插件。
 ///
 /// compose 是**插件**（`docker-compose-plugin`，Ubuntu 的 docker.io 对应
@@ -335,6 +350,13 @@ fn ensure_compose(sink: &Sink) -> Result<(), String> {
     sink("没找到 docker compose，正在补装 Compose 插件");
 
     if has("apt-get") {
+        // 索引过期时 apt 会直接说"找不到包"，看起来像这个发行版没有 compose。
+        let _ = run_with(
+            "更新 apt 索引",
+            Command::new("apt-get").arg("update"),
+            sink,
+            STEP_TIMEOUT,
+        );
         for pkg in ["docker-compose-plugin", "docker-compose-v2"] {
             let _ = run_with(
                 &format!("用 apt 安装 {pkg}"),
@@ -359,9 +381,66 @@ fn ensure_compose(sink: &Sink) -> Result<(), String> {
         }
     }
 
-    Err("Docker 装好了，但没有 Compose 插件（docker compose 不可用）。\
-         请按 docs.docker.com/compose/install/ 装上 docker-compose-plugin 后重试"
-        .into())
+    // 最后一招：按 docs.docker.com/compose/install/ 的"手动装插件"，把二进制丢进
+    // CLI 插件目录。老发行版（Ubuntu 22.04 之类）源里只有 v1 的 docker-compose，
+    // 那条路走不通，但插件本身是静态二进制，直接放进去就能用，不用动引擎。
+    match download_plugin(sink) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(format!(
+            "Docker 装好了，但没有 Compose 插件（docker compose 不可用）：{e}。\
+             请按 docs.docker.com/compose/install/ 装上 docker-compose-plugin 后重试"
+        )),
+    }
+}
+
+/// 从 GitHub Releases 取 compose 插件二进制放进 CLI 插件目录。
+fn download_plugin(sink: &Sink) -> Result<(), String> {
+    let arch = match std::process::Command::new("uname").arg("-m").output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        Err(_) => String::new(),
+    };
+    let arch = match arch.as_str() {
+        "x86_64" | "amd64" => "x86_64",
+        "aarch64" | "arm64" => "aarch64",
+        other => return Err(format!("不认识的架构 {other}，没法自动下载插件")),
+    };
+    let dir = "/usr/local/lib/docker/cli-plugins";
+    let target = format!("{dir}/docker-compose");
+    run_with(
+        "创建 docker CLI 插件目录",
+        Command::new("mkdir").args(["-p", dir]),
+        sink,
+        STEP_TIMEOUT,
+    )?;
+    run_with(
+        &format!("下载 Compose 插件（{arch}）"),
+        Command::new("curl").args([
+            "-fsSL",
+            "--connect-timeout",
+            "10",
+            "--retry",
+            "2",
+            "-m",
+            "180",
+            "-o",
+            &target,
+            &format!(
+                "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-{arch}"
+            ),
+        ]),
+        sink,
+        STEP_TIMEOUT,
+    )?;
+    run_with(
+        "赋予执行权限",
+        Command::new("chmod").args(["+x", &target]),
+        sink,
+        STEP_TIMEOUT,
+    )?;
+    if compose_version(sink).is_some() {
+        return Ok(());
+    }
+    Err("插件下载完了，但 docker 还是不认识 compose".into())
 }
 
 /// 守护进程能应答时返回版本号。

@@ -142,7 +142,7 @@ async fn restart_self(
 
 #[derive(Deserialize)]
 struct InstallBody {
-    /// `caddy` | `docker`
+    /// `caddy` | `docker` | `compose`
     kind: String,
 }
 
@@ -171,9 +171,15 @@ async fn start_install(
             .start("docker", "安装 Docker", move |sink| {
                 crate::infrastructure::docker::install::install(sink)
             })?,
+        // 引擎在跑、只缺插件：单独一条，别让它看起来像"要重装 Docker"。
+        "compose" => state
+            .install_jobs
+            .start("compose", "安装 Docker Compose 插件", move |sink| {
+                crate::infrastructure::docker::install::install_compose(sink)
+            })?,
         other => {
             return Err(AppError::bad_request(format!(
-                "未知的安装类型「{other}」，只认识 caddy / docker"
+                "未知的安装类型「{other}」，只认识 caddy / docker / compose"
             )))
         }
     };
@@ -207,6 +213,54 @@ async fn get_install(
         .get(id)
         .map(|j| Json(ApiResponse::ok(j)))
         .ok_or_else(|| AppError::not_found("找不到这个安装任务"))
+}
+
+/// 虚拟内存现状。
+async fn swap_state(
+    Extension(user): Extension<AuthUser>,
+) -> Result<Json<ApiResponse<crate::infrastructure::system::SwapStatus>>, AppError> {
+    require_perm(&user, OPS_SYSTEM_READ)?;
+    Ok(Json(ApiResponse::ok(crate::infrastructure::system::swap_status())))
+}
+
+#[derive(Deserialize)]
+struct SwapBody {
+    size_mb: u64,
+}
+
+/// 建/调 `/swapfile`。会真的写盘，所以只要写权限。
+async fn set_swap(
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<SwapBody>,
+) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
+    require_perm(&user, OPS_SYSTEM_WRITE)?;
+    let size = body.size_mb;
+    // 建 swap 要几百毫秒到几秒（fallocate 快、dd 慢），放后台线程里别堵住 reactor。
+    let message = tokio::task::spawn_blocking(move || {
+        crate::infrastructure::system::set_swapfile(size)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("设置虚拟内存失败：{e}")))?
+    .map_err(AppError::bad_request)?;
+    Ok(Json(ApiResponse::ok(serde_json::json!({
+        "message": message,
+        "status": crate::infrastructure::system::swap_status(),
+    }))))
+}
+
+/// 关掉并删除面板建的 swap 文件。
+async fn clear_swap(
+    Extension(user): Extension<AuthUser>,
+) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
+    require_perm(&user, OPS_SYSTEM_WRITE)?;
+    let message = tokio::task::spawn_blocking(crate::infrastructure::system::disable_swapfile)
+        .await
+        .map_err(|e| AppError::internal(format!("关闭虚拟内存失败：{e}")))?
+        .map_err(AppError::bad_request)?;
+    Ok(Json(ApiResponse::ok(serde_json::json!({
+        "message": message,
+        "status": crate::infrastructure::system::swap_status(),
+    }))))
 }
 
 async fn overview(
@@ -446,6 +500,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/install/start", post(start_install))
         .route("/install/jobs", get(list_installs))
         .route("/install/jobs/{id}", get(get_install))
+        .route("/swap", get(swap_state).post(set_swap).delete(clear_swap))
         .route("/ports", get(ports))
         .route("/overview", get(overview))
         .route("/updates", get(updates))

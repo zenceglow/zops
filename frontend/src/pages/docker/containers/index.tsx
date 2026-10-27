@@ -64,15 +64,16 @@ export default function Page() {
         }
       />
 
+      {/* 缺引擎 / 缺 compose 插件都由它自己判断并显示，正常时什么都不渲染。 */}
+      <DockerMissingHint />
+
       {loading ? (
         <div className="space-y-2">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-10 w-full" />
           ))}
         </div>
-      ) : !docker?.available ? (
-        <DockerMissingHint />
-      ) : containers.length === 0 ? (
+      ) : !docker?.available ? null : containers.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center">
             <Container className="mx-auto mb-3 size-8 text-muted-foreground opacity-40" />

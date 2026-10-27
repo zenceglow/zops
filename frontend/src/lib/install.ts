@@ -3,7 +3,7 @@ import { get, post } from './api';
 /** 后端 `InstallJobView` 的镜像。字段名保持 snake_case，省掉一层映射。 */
 export type InstallJob = {
   id: number;
-  /** `caddy` | `docker` */
+  /** `caddy` | `docker` | `compose` */
   kind: string;
   title: string;
   /** `running` | `success` | `failed` */
@@ -18,8 +18,11 @@ export type InstallJob = {
   log_dropped: number;
 };
 
+/** `caddy` | `docker` | `compose`（引擎已在跑、只缺插件）。 */
+export type InstallKind = 'caddy' | 'docker' | 'compose';
+
 /** 开一个后台安装任务。同一类型已经在跑时，后端会直接返回那个任务。 */
-export async function startInstall(kind: 'caddy' | 'docker'): Promise<InstallJob> {
+export async function startInstall(kind: InstallKind): Promise<InstallJob> {
   const res = await post<InstallJob>('/system/install/start', { kind });
   if (!res.success || !res.data) throw new Error(res.message || '安装任务没能启动');
   return res.data;

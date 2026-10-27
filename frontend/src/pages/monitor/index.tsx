@@ -132,7 +132,9 @@ export default function MonitorPage() {
       {/* 入口紧挨着 Servers：一个是"外面从哪进"，一个是"进来之后落在哪个进程"，
           摆在一起才连得起来。 */}
       <GatewayEntry {...gateway} />
-      {dockerSt && !dockerSt.available && <DockerMissingHint />}
+      {/* 「应用与服务」这一块靠自己判断就太晚了：缺 compose 的机器上容器列表
+          一切正常，只有点部署才报错。缺引擎或缺插件都把引导摆在这儿。 */}
+      {dockerSt && (!dockerSt.available || !dockerSt.compose_available) && <DockerMissingHint />}
       {dockerSt?.available && <ContainerGrid containers={containers} />}
     </div>
   );

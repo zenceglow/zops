@@ -281,7 +281,10 @@ fn mem_usage(s: &Stats) -> (Option<u64>, Option<u64>) {
 }
 
 pub struct DockerClient {
-    docker: Option<Docker>,
+    /// 懒连接。Docker 可能在**面板启动之后**才装上（面板自己的安装任务就会这么干），
+    /// 启动时连不上不能缓存成"永远不可用" —— 那会让刚装好 Docker 的机器上，
+    /// 容器列表和垃圾扫描一直报「Docker 不可用」，只有重启面板才恢复。
+    docker: Mutex<Option<Docker>>,
     /// 上一次的 CPU 读数，按容器 id 存。只在读时短暂加锁，不跨 await 持有。
     cpu_samples: Mutex<HashMap<String, CpuSample>>,
 }
@@ -289,7 +292,7 @@ pub struct DockerClient {
 impl DockerClient {
     pub fn connect() -> Self {
         Self {
-            docker: Self::build_client(),
+            docker: Mutex::new(Self::build_client()),
             cpu_samples: Mutex::new(HashMap::new()),
         }
     }
@@ -384,18 +387,58 @@ impl DockerClient {
         if !Self::is_available() {
             return String::new();
         }
+        Self::server_version()
+    }
+
+    /// 引擎版本，**不**先判可用性。
+    ///
+    /// 给 `status()` 用：那边刚判过一次，再判一次等于每次心跳多 spawn 两个进程
+    /// —— 首页每 10 秒问一次 `/service/status`。
+    pub fn server_version() -> String {
         std::process::Command::new("docker")
             .args(["version", "--format", "{{.Server.Version}}"])
             .output()
             .ok()
+            .filter(|o| o.status.success())
             .and_then(|o| String::from_utf8(o.stdout).ok().map(|s| s.trim().to_string()))
             .unwrap_or_default()
     }
 
-    fn docker(&self) -> Result<&Docker, AppError> {
-        self.docker
-            .as_ref()
-            .ok_or_else(|| AppError::bad_gateway("Docker 不可用"))
+    /// `docker compose`（v2 插件）的版本，形如 `v2.29.7`；不可用时为空串。
+    ///
+    /// 必须真问一次：`docker-compose`（v1，Python 写的那个）和 `docker compose`
+    /// 不是一回事，而面板和后端只调后者。靠"docker 在不在"推断 compose 在不在，
+    /// 正是这次 Ubuntu 上装了 docker.io 却没有 compose 的原因。
+    pub fn compose_version() -> String {
+        std::process::Command::new("docker")
+            .args(["compose", "version", "--short"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok().map(|s| s.trim().to_string()))
+            .unwrap_or_default()
+    }
+
+    pub fn compose_available() -> bool {
+        !Self::compose_version().is_empty()
+    }
+
+    fn docker(&self) -> Result<Docker, AppError> {
+        let mut guard = self.docker.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = guard.as_ref() {
+            return Ok(d.clone());
+        }
+        // 还没有客户端：现连一次。装上 Docker 之后第一次访问就能直接通，
+        // 不用重启面板。
+        match Self::build_client() {
+            Some(d) => {
+                *guard = Some(d.clone());
+                Ok(d)
+            }
+            None => Err(AppError::bad_gateway(
+                "Docker 不可用：连不上 /var/run/docker.sock。如果刚装好 Docker，稍等几秒再试",
+            )),
+        }
     }
 
     async fn read_stats(docker: &Docker, id: &str) -> Option<Stats> {
