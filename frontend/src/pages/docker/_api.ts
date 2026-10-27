@@ -43,6 +43,21 @@ export async function fetchNetworks() {
   return res.data;
 }
 
+/**
+ * 建一张 docker 网络（已经存在当成功）。
+ *
+ * 面板生成的 compose 全用 `external: true` 引用 `local` 这张网 —— 机器上没有它
+ * 时部署必然失败。这个接口就是那一步的修法：补一张同名桥接网络。
+ */
+export async function createNetwork(name: string) {
+  const res = await post<{ name: string; created: boolean; message: string }>(
+    '/service/networks',
+    { name },
+  );
+  if (!res.success || !res.data) throw new Error(res.message || 'Failed');
+  return res.data;
+}
+
 export async function fetchDockerInfo() {
   const res = await get<DockerInfo>('/service/info');
   if (!res.success || !res.data) throw new Error(res.message || 'Failed');

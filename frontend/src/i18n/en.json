@@ -278,7 +278,12 @@
     "confirm_image_title": "Delete this image?",
     "confirm_image_desc": "{{name}} will be removed and will have to be pulled again. Images in use by a container cannot be deleted.",
     "removed": "Deleted {{name}}",
-    "manage_apps": "Manage apps"
+    "manage_apps": "Manage apps",
+    "new_network": "New network",
+    "new_network_desc": "Compose files this panel writes reference existing networks with external: true — create whichever is missing.",
+    "network_name": "Network name",
+    "network_name_hint": "The panel uses local by default. An existing network with the same name is reused, not recreated.",
+    "network_created": "Network {{name}} created"
   },
   "system": {
     "title": "System",
@@ -1280,7 +1285,8 @@
     "err": {
       "load": "Could not load the app catalog",
       "plan": "Could not build the install plan",
-      "install": "Deployment failed"
+      "install": "Deployment failed",
+      "network": "Could not create the network"
     },
     "dialog": {
       "tab_params": "Parameters",
@@ -1311,7 +1317,9 @@
       "done": "Installed. Apps that initialise their data directory on first boot need a little longer before they report healthy.",
       "failed": "Deployment failed (exit code {{code}}) — see the output below.",
       "back": "Change parameters",
-      "close": "Close"
+      "close": "Close",
+      "fixing": "Creating…",
+      "network_created": "Network {{name}} created — re-checking"
     }
   }
 }

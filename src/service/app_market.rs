@@ -137,6 +137,23 @@ pub struct Check {
     pub detail: String,
     /// 怎么改才能过去。
     pub fix: String,
+    /// 能一键修的时候给一个动作，前端据此渲染按钮。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<CheckAction>,
+}
+
+/// 一条「点一下就好」的修法。
+///
+/// 只收**必然有效且没有副作用**的动作：缺网络就补网络（多一张没用到的桥接网络
+/// 不花钱），端口被占、重名这类要人做选择的，仍然只给文字建议。
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckAction {
+    /// 前端按它选接口。目前只有 `create_network`。
+    pub kind: String,
+    /// 动作参数（网络名）。
+    pub arg: String,
+    /// 按钮文案。
+    pub label: String,
 }
 
 impl Check {
@@ -146,6 +163,7 @@ impl Check {
             title,
             detail,
             fix,
+            action: None,
         }
     }
 
@@ -155,7 +173,17 @@ impl Check {
             title,
             detail,
             fix,
+            action: None,
         }
+    }
+
+    fn with_action(mut self, kind: &str, arg: impl Into<String>, label: impl Into<String>) -> Self {
+        self.action = Some(CheckAction {
+            kind: kind.to_string(),
+            arg: arg.into(),
+            label: label.into(),
+        });
+        self
     }
 }
 
@@ -541,11 +569,20 @@ fn network_findings(r: &Resolved, net: Option<&NetworkDto>, host: &[Cidr]) -> Ve
         // compose 里写的是 external: true —— 意思是"去用已经存在的那张网"，
         // 不是"给我建一张"。不存在时 docker 直接拒绝启动：
         // network xxx declared as external, but could not be found
-        out.push(Check::block(
-            format!("docker 网络 {} 不存在", r.network),
-            "compose 里这个网络是 external: true —— 意思是「去用它」，不是「建它」。不存在时 docker 会直接拒绝启动".to_string(),
-            "在「Docker → 网络」里新建一个同名网络，或把这里改成已有的那张".to_string(),
-        ));
+        //
+        // 这一条**必然失败**，而修法只有"补一张同名网络" —— 所以直接给按钮。
+        out.push(
+            Check::block(
+                format!("docker 网络 {} 不存在", r.network),
+                "compose 里这个网络是 external: true —— 意思是「去用它」，不是「建它」。不存在时 docker 会直接拒绝启动".to_string(),
+                "在「Docker → 网络」里新建一个同名网络，或把这里改成已有的那张".to_string(),
+            )
+            .with_action(
+                "create_network",
+                r.network.clone(),
+                format!("创建网络 {}", r.network),
+            ),
+        );
         return out;
     };
 

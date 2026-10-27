@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, Wrench, XCircle } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
@@ -25,6 +25,7 @@ import { cn } from '../../../lib/utils';
 import { fetchNetworks } from '../../docker/_api';
 import { readRunLog } from '../../deploy/_api';
 import {
+  createNetwork,
   installApp,
   localized,
   planApp,
@@ -78,6 +79,8 @@ export function InstallDialog({
   const [envVars, setEnvVars] = useState<Record<string, string>>({});
   const [plan, setPlan] = useState<InstallPlan | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
+  /** 一键修完之后 +1，让方案重算一遍（预检和后端是同一份代码，重算就会变绿）。 */
+  const [replanTick, setReplanTick] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
   const [log, setLog] = useState('');
@@ -138,7 +141,20 @@ export function InstallDialog({
         });
     }, PLAN_DEBOUNCE_MS);
     return () => clearTimeout(id);
-  }, [open, app, options, phase, t]);
+  }, [open, app, options, phase, t, replanTick]);
+
+  /**
+   * 一键修完之后的收尾：重算方案 + 重拉网络列表。
+   *
+   * 只重算方案不够 —— 网络选择框里也得出现刚建的那张，否则用户切走再切回来
+   * 会看到"我明明建了怎么还是没有"。
+   */
+  const afterFix = useCallback(() => {
+    setReplanTick((n) => n + 1);
+    void fetchNetworks()
+      .then((d) => setNetworks(d.networks.map((n) => n.name)))
+      .catch(() => {});
+  }, []);
 
   /** 增量拉日志，直到跑完。读日志失败不判死 —— 下一轮接着读。 */
   useEffect(() => {
@@ -317,7 +333,7 @@ export function InstallDialog({
                   </div>
                 )}
 
-                {plan && <Preflight checks={plan.checks} />}
+                {plan && <Preflight checks={plan.checks} onFixed={afterFix} />}
 
                 <div className="space-y-1.5 text-xs text-muted-foreground">
                   {app.notes.map((n, i) => (
@@ -473,7 +489,7 @@ function Field({
  * 两张网段重叠、另一个应用声明了同一个端口）。前者要挡住按钮，后者只是提醒 ——
  * 混成一条黄字的话，用户对两种完全不同的严重程度就没法区分了。
  */
-function Preflight({ checks }: { checks: Check[] }) {
+function Preflight({ checks, onFixed }: { checks: Check[]; onFixed?: () => void }) {
   const { t } = useTranslation();
   const blocking = checks.filter((c) => c.level === 'block');
   const conflicting = checks.filter((c) => c.level !== 'block');
@@ -485,6 +501,7 @@ function Preflight({ checks }: { checks: Check[] }) {
           tone="block"
           heading={t('market.dialog.blocking', { n: blocking.length })}
           items={blocking}
+          onFixed={onFixed}
         />
       )}
       {conflicting.length > 0 && (
@@ -492,9 +509,51 @@ function Preflight({ checks }: { checks: Check[] }) {
           tone="warn"
           heading={t('market.dialog.conflicts', { n: conflicting.length })}
           items={conflicting}
+          onFixed={onFixed}
         />
       )}
     </div>
+  );
+}
+
+/**
+ * 预检里的「点一下就好」。
+ *
+ * 只出现在后端给了 `action` 的条目上 —— 现在只有"docker 网络不存在"这一条：
+ * 它必然导致部署失败，而修法只有补一张同名网络，没有需要人做选择的地方。
+ */
+function FixButton({
+  action,
+  onFixed,
+}: {
+  action: NonNullable<Check['action']>;
+  onFixed: () => void;
+}) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+
+  const run = async () => {
+    setBusy(true);
+    try {
+      if (action.kind !== 'create_network') {
+        toast.error(t('market.err.network'));
+        return;
+      }
+      await createNetwork(action.arg);
+      toast.success(t('market.dialog.network_created', { name: action.arg }));
+      onFixed();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Button size="xs" variant="outline" className="mt-1.5" disabled={busy} onClick={() => void run()}>
+      {busy ? <Loader2 className="animate-spin" /> : <Wrench />}
+      {busy ? t('market.dialog.fixing') : action.label}
+    </Button>
   );
 }
 
@@ -502,10 +561,12 @@ function FindingGroup({
   tone,
   heading,
   items,
+  onFixed,
 }: {
   tone: 'block' | 'warn';
   heading: string;
   items: Check[];
+  onFixed?: () => void;
 }) {
   const { t } = useTranslation();
   const isBlock = tone === 'block';
@@ -542,6 +603,7 @@ function FindingGroup({
             <span className="font-medium text-foreground/75">{t('market.dialog.fix')}</span>
             {c.fix}
           </div>
+          {c.action && onFixed && <FixButton action={c.action} onFixed={onFixed} />}
         </div>
       ))}
     </div>

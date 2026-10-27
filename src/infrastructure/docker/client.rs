@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use bollard::image::{ListImagesOptions, PruneImagesOptions};
-use bollard::network::ListNetworksOptions;
+use bollard::network::{CreateNetworkOptions, InspectNetworkOptions, ListNetworksOptions};
 use bollard::container::{
     InspectContainerOptions, ListContainersOptions, LogsOptions, RemoveContainerOptions,
     MemoryStatsStats, Stats, StatsOptions, StopContainerOptions,
@@ -635,6 +635,33 @@ impl DockerClient {
         // 默认网络排最后：那是 Docker 自己建的，不是用户要管的。
         out.sort_by_key(|n| (n.name == "bridge" || n.name == "host" || n.name == "none", n.name.clone()));
         Ok(NetworkList { networks: out })
+    }
+
+    /// 补齐一张桥接网络。返回 `true` = 这次真建了，`false` = 本来就有。
+    ///
+    /// 用来修「compose 里 `external: true`，机器上却没有这张网」——那是**必然**
+    /// 失败的一步（docker 会以 `network xxx declared as external, but could not be
+    /// found` 拒绝启动），但修法只是补一张同名网络，没有别的选择。
+    pub async fn ensure_network(&self, name: &str) -> Result<bool, AppError> {
+        let docker = self.docker()?;
+        if docker
+            .inspect_network(name, None::<InspectNetworkOptions<String>>)
+            .await
+            .is_ok()
+        {
+            return Ok(false);
+        }
+        docker
+            .create_network(CreateNetworkOptions {
+                name,
+                driver: "bridge",
+                // 同名网络可能在这两次调用之间被别人建出来，让 docker 自己挡。
+                check_duplicate: true,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| AppError::bad_gateway(format!("创建 docker 网络 {name} 失败：{e}")))?;
+        Ok(true)
     }
 
     /// Docker 引擎自己的配置。

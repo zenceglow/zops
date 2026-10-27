@@ -11,12 +11,23 @@ import {
   Package,
   Pencil,
   Play,
+  Plus,
   RotateCw,
   ScrollText,
   Square,
   Trash2,
 } from 'lucide-react';
 import { Skeleton } from '../../components/ui/skeleton';
+import { Button } from '../../components/ui/button';
+import { Input } from '../../components/ui/input';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../../components/ui/dialog';
 import { toast } from '../../components/ui/sonner';
 import { cn } from '../../lib/utils';
 import { DockerMissingHint } from '../../components/docker-missing-hint';
@@ -26,6 +37,7 @@ import { ConfirmDialog } from './_components/confirm-dialog';
 import { DaemonDialog } from './_components/daemon-dialog';
 import {
   containerAction,
+  createNetwork,
   fetchContainers,
   fetchDockerInfo,
   fetchImages,
@@ -81,6 +93,10 @@ export default function DockerPage() {
   >(null);
   /** 正在启停重启的那个容器。操作不是瞬时的，没反馈用户会连点。 */
   const [actingId, setActingId] = useState<string | null>(null);
+  /** 新建网络。默认填 local —— 那是面板所有 compose 引用的那张，也是最常缺的。 */
+  const [netOpen, setNetOpen] = useState(false);
+  const [netName, setNetName] = useState('local');
+  const [netBusy, setNetBusy] = useState(false);
 
   const load = useCallback(async () => {
     const [c, i, n, d] = await Promise.allSettled([
@@ -267,6 +283,18 @@ export default function DockerPage() {
           <div className="flex items-center gap-2">
             <Network className="size-4 text-muted-foreground" />
             <p className="text-sm font-medium">{t('docker.networks')}</p>
+            <Button
+              size="xs"
+              variant="ghost"
+              className="ml-auto"
+              onClick={() => {
+                setNetName('local');
+                setNetOpen(true);
+              }}
+            >
+              <Plus />
+              {t('docker.new_network')}
+            </Button>
           </div>
           <div className="mt-3 space-y-1.5">
             {networks.map((n) => (
@@ -376,6 +404,49 @@ export default function DockerPage() {
       />
 
       <DaemonDialog open={daemonOpen} onOpenChange={setDaemonOpen} onSaved={() => void load()} />
+
+      {/* 新建网络。存在的意义很具体：面板的 compose 都写 external: true 引用
+          `local`，机器上没有这张网时部署会被 docker 直接拒掉，而修法只有补一张。 */}
+      <Dialog open={netOpen} onOpenChange={setNetOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('docker.new_network')}</DialogTitle>
+            <DialogDescription>{t('docker.new_network_desc')}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Input
+              value={netName}
+              autoFocus
+              aria-label={t('docker.network_name')}
+              onChange={(e) => setNetName(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">{t('docker.network_name_hint')}</p>
+          </div>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setNetOpen(false)} disabled={netBusy}>
+              {t('sites.cancel')}
+            </Button>
+            <Button
+              disabled={netBusy || !netName.trim()}
+              onClick={async () => {
+                setNetBusy(true);
+                try {
+                  const r = await createNetwork(netName.trim());
+                  toast.success(t('docker.network_created', { name: r.name }));
+                  setNetOpen(false);
+                  await load();
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : String(e));
+                } finally {
+                  setNetBusy(false);
+                }
+              }}
+            >
+              {netBusy ? t('market.dialog.fixing') : t('docker.new_network')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

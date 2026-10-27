@@ -64,6 +64,35 @@ async fn networks(
     Ok(Json(ApiResponse::ok(state.containers.networks().await?)))
 }
 
+#[derive(Deserialize)]
+pub struct NetworkBody {
+    name: String,
+}
+
+/// 建一张 docker 网络（已经存在就当成功）。
+///
+/// 只为修一类**必然失败**的部署：compose 里写 `external: true`，机器上却没有这
+/// 张网。这时除了补一张同名网络没有别的修法 —— 让用户去 SSH 敲 `docker network
+/// create` 完全没必要，面板自己就能做。
+async fn create_network(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<NetworkBody>,
+) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
+    require_perm(&user, OPS_SERVICE_CONTROL)?;
+    let name = body.name.trim().to_string();
+    let created = state.containers.ensure_network(&name).await?;
+    Ok(Json(ApiResponse::ok(serde_json::json!({
+        "name": name,
+        "created": created,
+        "message": if created {
+            format!("已创建网络 {name}")
+        } else {
+            format!("网络 {name} 本来就存在")
+        },
+    }))))
+}
+
 /// Docker 引擎自身的配置（`docker info` 的原始 JSON）。
 async fn info(
     State(state): State<Arc<AppState>>,
@@ -217,7 +246,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/status", get(status))
         .route("/images", get(images).delete(remove_image))
         .route("/daemon", get(daemon_get).put(daemon_put))
-        .route("/networks", get(networks))
+        .route("/networks", get(networks).post(create_network))
         .route("/info", get(info))
         .route("/start", post(start))
         .route("/stop", post(stop))

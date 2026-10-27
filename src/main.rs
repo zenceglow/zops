@@ -289,6 +289,25 @@ async fn async_main() {
         }
     });
 
+    // 面板所有 compose 都引用 `local` 网络，而 `external: true` 的意思是"去用它"。
+    // 机器上没有这张网时第一次部署必然失败（docker 直接拒绝启动），所以启动后补一次：
+    // 装 Docker 时会建，但"面板先升级、Docker 早就在跑"的机器不会重装。
+    // 放 spawn_blocking：里面是 docker CLI，别占着 reactor。
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        let _ = tokio::task::spawn_blocking(|| {
+            if !DockerClient::is_available() {
+                return;
+            }
+            let sink = crate::infrastructure::exec::silent();
+            match crate::infrastructure::docker::install::ensure_network(&sink) {
+                Ok(msg) => tracing::info!("{msg}"),
+                Err(e) => tracing::warn!("确保 docker 网络存在失败：{e}"),
+            }
+        })
+        .await;
+    });
+
     // 对外访问开关：`zops access local` 会把 OPS_BIND 写成 127.0.0.1（只允许本机），
     // 默认 0.0.0.0。改完要重启服务才生效 —— CLI 那边会顺手重启。
     let bind = std::env::var("OPS_BIND").unwrap_or_else(|_| "0.0.0.0".to_string());

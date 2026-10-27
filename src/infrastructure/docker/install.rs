@@ -42,7 +42,11 @@ pub fn install(sink: &Sink) -> Result<String, String> {
     // `docker compose` 直接不存在，部署和应用市场会以很难查的方式失败。
     if let Some(v) = running_version(sink) {
         ensure_compose(sink)?;
-        return Ok(format!("Docker {v} 已经在运行，Compose 插件就绪，无需安装"));
+        ensure_network(sink)?;
+        return Ok(format!(
+            "Docker {v} 已经在运行，Compose 插件和 {} 网络就绪，无需安装",
+            crate::infrastructure::docker::PANEL_NETWORK
+        ));
     }
 
     let mut failures: Vec<String> = Vec::new();
@@ -96,6 +100,7 @@ fn finish(sink: &Sink) -> Result<String, String> {
     for _ in 0..10 {
         if let Some(v) = running_version(sink) {
             ensure_compose(sink)?;
+            ensure_network(sink)?;
             let compose = compose_version(sink).unwrap_or_default();
             return Ok(format!(
                 "Docker {v}（Compose {compose}）已安装并在运行。刷新页面即可使用容器、应用与服务和应用市场。"
@@ -323,6 +328,40 @@ fn distro_install(sink: &Sink) -> Result<(), String> {
     Err("这台机器没有 apt-get / dnf / yum".into())
 }
 
+/// 确保面板要用的那张 docker 网络存在。
+///
+/// 面板生成的每一份 compose 都写 `networks: local: external: true` ——"去用已经
+/// 存在的那张网"，不是"建它"。机器上没有这张网时 docker 直接拒绝启动
+/// （network local declared as external, but could not be found），第一次部署就
+/// 死在第一步。所以装完 Docker 必须顺手把它建出来，别留给用户去猜。
+pub fn ensure_network(sink: &Sink) -> Result<String, String> {
+    use crate::infrastructure::docker::PANEL_NETWORK as NET;
+    if network_exists(NET) {
+        return Ok(format!("docker 网络 {NET} 已存在"));
+    }
+    run_with(
+        &format!("创建 docker 网络 {NET}"),
+        Command::new("docker").args(["network", "create", NET]),
+        sink,
+        Duration::from_secs(60),
+    )?;
+    if network_exists(NET) {
+        Ok(format!("已创建 docker 网络 {NET}"))
+    } else {
+        Err(format!(
+            "创建 {NET} 之后仍然查不到 —— 检查 docker 守护进程是否正常"
+        ))
+    }
+}
+
+fn network_exists(name: &str) -> bool {
+    Command::new("docker")
+        .args(["network", "inspect", name])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 /// 只补 Compose 插件（引擎已经在跑、只是缺插件时用）。
 ///
 /// 面板单独给这个动作，是因为最常见的现场不是"没装 Docker"，而是"装了个不带
@@ -332,6 +371,7 @@ pub fn install_compose(sink: &Sink) -> Result<String, String> {
         return Err("Docker 没在运行，先装 Docker（或 systemctl start docker）再补 Compose".into());
     }
     ensure_compose(sink)?;
+    ensure_network(sink)?;
     let v = compose_version(sink).unwrap_or_default();
     Ok(format!(
         "Compose 插件 {v} 已就绪，部署和应用市场可以用了。"

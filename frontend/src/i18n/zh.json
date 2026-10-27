@@ -278,7 +278,12 @@
     "confirm_image_title": "删除这个镜像？",
     "confirm_image_desc": "{{name}} 会被删掉，下次用到得重新拉。正在被容器使用的镜像删不掉。",
     "removed": "已删除 {{name}}",
-    "manage_apps": "管理应用"
+    "manage_apps": "管理应用",
+    "new_network": "新建网络",
+    "new_network_desc": "面板生成的 compose 用 external: true 引用已有网络 —— 缺哪张就建哪张。名字对不上时容器起不来。",
+    "network_name": "网络名",
+    "network_name_hint": "面板默认用 local。同名网络已存在会直接复用，不会重建。",
+    "network_created": "已创建网络 {{name}}"
   },
   "system": {
     "title": "系统",
@@ -1244,7 +1249,8 @@
     "err": {
       "load": "读应用目录失败",
       "plan": "生成安装方案失败",
-      "install": "部署失败"
+      "install": "部署失败",
+      "network": "创建网络失败"
     },
     "dialog": {
       "tab_params": "参数",
@@ -1275,7 +1281,9 @@
       "done": "装好了。需要初始化数据目录的应用，容器还要几十秒才会变成 healthy。",
       "failed": "部署失败（退出码 {{code}}），看下面的输出定位原因。",
       "back": "改参数重试",
-      "close": "关闭"
+      "close": "关闭",
+      "fixing": "正在创建…",
+      "network_created": "已创建网络 {{name}}，正在重新检查"
     }
   }
 }

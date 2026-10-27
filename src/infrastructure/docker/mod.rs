@@ -3,6 +3,13 @@ pub mod install;
 
 pub use client::{DockerClient, JunkSummary, PruneRequest, PruneResult};
 
+/// 面板所有 compose 共用的那张 docker 网络。
+///
+/// 生成的 compose 里写的是 `external: true`（"去用已经存在的这张网"），所以机器
+/// 上**必须**先有它 —— 没有时 docker 直接拒绝启动。装完 Docker 和面板启动时都会
+/// 确保它存在，见 `install::ensure_network`。
+pub const PANEL_NETWORK: &str = "local";
+
 /// 正在运行的容器名。
 ///
 /// 同步的一条 `docker ps`。部署那边要拿目录名去对"这个服务是不是在跑"，

@@ -45,6 +45,16 @@ impl ContainerService {
         self.docker.list_networks().await
     }
 
+    /// 补齐一张 docker 网络（面板的 compose 都写 `external: true`，缺了就装不上）。
+    pub async fn ensure_network(&self, name: &str) -> Result<bool, AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::bad_request("网络名不能为空"));
+        }
+        self.docker.ensure_network(name).await
+    }
+
+
     pub async fn info(&self) -> DockerInfo {
         self.docker.info().await
     }

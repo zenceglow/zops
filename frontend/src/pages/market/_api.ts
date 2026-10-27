@@ -103,7 +103,25 @@ export type Check = {
   title: string;
   detail: string;
   fix: string;
+  /** 有它 = 后端认为这件事能一键修，界面给按钮而不是让人去 SSH。 */
+  action?: {
+    /** 目前只有 `create_network`。 */
+    kind: string;
+    /** 动作参数（网络名）。 */
+    arg: string;
+    /** 按钮文案，后端给 —— 它才知道要建的是哪张网。 */
+    label: string;
+  };
 };
+
+/**
+ * 建一张 docker 网络（已经存在当成功）。
+ *
+ * 只用于修「compose 里 external: true、机器上却没这张网」—— 那一步必然失败，
+ * 而修法只有补一张同名网络，没有需要人做选择的地方。实现放在 docker 那边：
+ * Docker 页的「新建网络」用的是同一个接口。
+ */
+export { createNetwork } from '../docker/_api';
 
 export type InstallPlan = {
   app: string;
