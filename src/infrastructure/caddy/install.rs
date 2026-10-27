@@ -14,7 +14,9 @@
 //! systemd 单元、把配置目录建好。启停重载都在 `CaddyProcess` 里，不在这儿做。
 
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::infrastructure::exec::{run_with, silent, Sink};
 
 /// 单条命令的超时。安装走外网（GitHub API + release 下载），国内机器上不设超时
 /// 的 curl 会挂几分钟到永远 —— 界面上就是"启用网关卡住了"。
@@ -83,6 +85,11 @@ const EMPTY_CADDYFILE: &str = "\
 ";
 
 pub fn install_host() -> Result<String, String> {
+    install_host_with(&silent())
+}
+
+/// 带日志的安装：每一步、每一行外部命令输出都写进 `sink`。
+pub fn install_host_with(sink: &Sink) -> Result<String, String> {
     if !is_root() {
         return Err("装宿主机网关需要 root（要写 /usr/local/bin 与 systemd 单元）".into());
     }
@@ -95,12 +102,15 @@ pub fn install_host() -> Result<String, String> {
     // 十几兆的 tar.gz 在 180 秒里拉不完 —— 用户看到的就是「下载超时，检查 GitHub
     // 可达性」。而 COPR / apt 源走的是发行版与 CDN 的镜像网络，通常几十秒装完，
     // 还顺带给了 GPG 校验、caddy 用户和 systemd 单元。GitHub 那条路留着兜底。
-    let repo_err = match install_via_repo() {
+    let repo_err = match install_via_repo(sink) {
         Ok(msg) => return Ok(msg),
-        Err(e) => e,
+        Err(e) => {
+            sink(&format!("包管理器没装成：{e}；改用 GitHub 发布包"));
+            e
+        }
     };
 
-    let tag = latest_tag(&repo_err)?;
+    let tag = latest_tag(&repo_err, sink)?;
     let version = tag.trim_start_matches('v').to_string();
     let arch = arch()?;
     let url = asset_url(&tag, arch);
@@ -113,7 +123,7 @@ pub fn install_host() -> Result<String, String> {
     // 而这个函数被调用时未必就没有别的 caddy 在用 BIN_PATH。
     let staging = format!("{BIN_PATH}.new");
     let fetched = (|| -> Result<(), String> {
-        run(
+        run_with(
             &format!("下载 Caddy {version}"),
             Command::new("curl").args([
                 "-fsSL",
@@ -127,8 +137,10 @@ pub fn install_host() -> Result<String, String> {
                 &tarball.to_string_lossy(),
                 &url,
             ]),
+            sink,
+            CMD_TIMEOUT,
         )?;
-        run(
+        run_with(
             "解压 Caddy",
             Command::new("tar").args([
                 "xzf",
@@ -137,6 +149,8 @@ pub fn install_host() -> Result<String, String> {
                 &dir.to_string_lossy(),
                 "caddy",
             ]),
+            sink,
+            CMD_TIMEOUT,
         )?;
 
         let extracted = dir.join("caddy");
@@ -158,7 +172,12 @@ pub fn install_host() -> Result<String, String> {
 
     std::fs::rename(&staging, BIN_PATH).map_err(|e| format!("安装到 {BIN_PATH} 失败: {e}"))?;
 
-    let installed = run("校验 caddy", Command::new(BIN_PATH).arg("version"))?;
+    let installed = run_with(
+        "校验 caddy",
+        Command::new(BIN_PATH).arg("version"),
+        sink,
+        CMD_TIMEOUT,
+    )?;
     if installed.trim().is_empty() {
         return Err("装好的 caddy 跑不起来（version 没有输出），拒绝启用".into());
     }
@@ -173,12 +192,22 @@ pub fn install_host() -> Result<String, String> {
     // 已经有单元就不覆盖：那可能是用户改过 ExecStart 的产物，盖掉等于把人家改回去。
     let unit_written = if !std::path::Path::new(UNIT_PATH).exists() {
         std::fs::write(UNIT_PATH, UNIT).map_err(|e| format!("写入 {UNIT_PATH} 失败: {e}"))?;
-        run("systemctl daemon-reload", Command::new("systemctl").arg("daemon-reload"))?;
+        run_with(
+            "systemctl daemon-reload",
+            Command::new("systemctl").arg("daemon-reload"),
+            sink,
+            CMD_TIMEOUT,
+        )?;
         true
     } else {
         false
     };
-    run("systemctl enable caddy", Command::new("systemctl").args(["enable", "caddy"]))?;
+    run_with(
+        "systemctl enable caddy",
+        Command::new("systemctl").args(["enable", "caddy"]),
+        sink,
+        CMD_TIMEOUT,
+    )?;
 
     let mut msg = format!(
         "已把 Caddy {} 装到 {BIN_PATH}，并设为开机自启。",
@@ -205,38 +234,49 @@ pub fn install_host() -> Result<String, String> {
 /// COPR，Debian/Ubuntu/Raspbian 是 Cloudsmith 的 apt 源。包管理器装出来的
 /// 二进制在 `/usr/bin/caddy`（`bin::which_caddy` 认这个路径），配置目录同样是
 /// `/etc/caddy` —— 和面板其余部分用的是同一套约定，不用再自己拼单元。
-fn install_via_repo() -> Result<String, String> {
+fn install_via_repo(sink: &Sink) -> Result<String, String> {
     if which("dnf").is_some() {
-        return install_rpm();
+        return install_rpm(sink);
     }
     if which("apt-get").is_some() {
-        return install_apt();
+        return install_apt(sink);
     }
     Err("这台机器既没有 dnf 也没有 apt-get".into())
 }
 
-fn install_rpm() -> Result<String, String> {
+fn install_rpm(sink: &Sink) -> Result<String, String> {
     // COPR 插件不是每台机器都自带（Alinux / CentOS 系就常常没有），两种包名都试。
-    if let Err(first) = run(
+    if let Err(first) = run_with(
         "安装 copr 插件",
         Command::new("dnf").args(["install", "-y", "dnf-command(copr)"]),
+        sink,
+        CMD_TIMEOUT,
     ) {
-        run(
+        run_with(
             "安装 copr 插件",
             Command::new("dnf").args(["install", "-y", "dnf-plugins-core"]),
+            sink,
+            CMD_TIMEOUT,
         )
         .map_err(|second| format!("{first}；{second}"))?;
     }
-    run(
-        "添加 Caddy 仓库",
+    run_with(
+        "添加 Caddy 仓库（COPR @caddy/caddy）",
         Command::new("dnf").args(["copr", "enable", "-y", "@caddy/caddy"]),
+        sink,
+        CMD_TIMEOUT,
     )?;
-    run("安装 caddy 包", Command::new("dnf").args(["install", "-y", "caddy"]))?;
-    finish_repo_install("dnf")
+    run_with(
+        "安装 caddy 包",
+        Command::new("dnf").args(["install", "-y", "caddy"]),
+        sink,
+        CMD_TIMEOUT,
+    )?;
+    finish_repo_install("dnf", sink)
 }
 
-fn install_apt() -> Result<String, String> {
-    run(
+fn install_apt(sink: &Sink) -> Result<String, String> {
+    run_with(
         "安装依赖包",
         Command::new("apt-get").args([
             "install",
@@ -247,33 +287,54 @@ fn install_apt() -> Result<String, String> {
             "curl",
             "gnupg",
         ]),
+        sink,
+        CMD_TIMEOUT,
     )?;
-    run(
+    run_with(
         "写入 Caddy 源密钥",
         Command::new("sh").args([
             "-c",
             "curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
              | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg",
         ]),
+        sink,
+        CMD_TIMEOUT,
     )?;
-    run(
+    run_with(
         "写入 Caddy 源",
         Command::new("sh").args([
             "-c",
             "curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
              > /etc/apt/sources.list.d/caddy-stable.list",
         ]),
+        sink,
+        CMD_TIMEOUT,
     )?;
-    run("更新 apt 索引", Command::new("apt-get").arg("update"))?;
-    run("安装 caddy 包", Command::new("apt-get").args(["install", "-y", "caddy"]))?;
-    finish_repo_install("apt")
+    run_with(
+        "更新 apt 索引",
+        Command::new("apt-get").arg("update"),
+        sink,
+        CMD_TIMEOUT,
+    )?;
+    run_with(
+        "安装 caddy 包",
+        Command::new("apt-get").args(["install", "-y", "caddy"]),
+        sink,
+        CMD_TIMEOUT,
+    )?;
+    finish_repo_install("apt", sink)
 }
 
 /// 包装完了，做收尾：确认二进制能跑、配置目录在、开机自启开着。
-fn finish_repo_install(via: &str) -> Result<String, String> {
+fn finish_repo_install(via: &str, sink: &Sink) -> Result<String, String> {
     let bin = super::bin::which_caddy()
         .ok_or_else(|| format!("{via} 说装好了，但系统里找不到 caddy 可执行文件"))?;
-    let version = run("校验 caddy", Command::new(&bin).arg("version"))?;
+    let version = run_with(
+        "校验 caddy",
+        Command::new(&bin).arg("version"),
+        sink,
+        CMD_TIMEOUT,
+    )?;
     if version.trim().is_empty() {
         return Err(format!("{bin} 跑不起来（version 没有输出），拒绝启用"));
     }
@@ -283,7 +344,12 @@ fn finish_repo_install(via: &str) -> Result<String, String> {
         std::fs::write(CADDYFILE, EMPTY_CADDYFILE)
             .map_err(|e| format!("写入 {CADDYFILE} 失败: {e}"))?;
     }
-    run("systemctl enable caddy", Command::new("systemctl").args(["enable", "caddy"]))?;
+    run_with(
+        "systemctl enable caddy",
+        Command::new("systemctl").args(["enable", "caddy"]),
+        sink,
+        CMD_TIMEOUT,
+    )?;
 
     Ok(format!(
         "已用 {via} 从官方仓库装上 {version}（{bin}），并设为开机自启。\n点「启动」即可让它接管 80/443。"
@@ -319,9 +385,10 @@ fn asset_url(tag: &str, arch: &str) -> String {
 ///
 /// 问 GitHub API 而不是写死版本号：写死的那个迟早会过期，而"装网关"是一年也用不了
 /// 一次的操作，犯不上为了省一次请求而留一个必然腐坏的常量。
-fn latest_tag(repo_err: &str) -> Result<String, String> {
-    let out = Command::new("curl")
-        .args([
+fn latest_tag(repo_err: &str, sink: &Sink) -> Result<String, String> {
+    let out = run_with(
+        "查询 Caddy 最新版本（GitHub API）",
+        Command::new("curl").args([
             "-fsSL",
             // 不设超时的 curl 在 GitHub 不可达的机器上会挂到天荒地老。
             "--connect-timeout",
@@ -329,17 +396,17 @@ fn latest_tag(repo_err: &str) -> Result<String, String> {
             "-m",
             &API_TIMEOUT.as_secs().to_string(),
             "https://api.github.com/repos/caddyserver/caddy/releases/latest",
-        ])
-        .output()
-        .map_err(|e| format!("无法执行 curl: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "取 Caddy 最新版本失败（GitHub 不可达或被限流，{API_TIMEOUT:?} 内没有响应）；\
-             包管理器那条路也没走通（{repo_err}）。{REPO_HINT}"
-        ));
-    }
+        ]),
+        sink,
+        API_TIMEOUT + Duration::from_secs(5),
+    )
+    .map_err(|e| {
+        format!(
+            "取 Caddy 最新版本失败（{e}）；包管理器那条路也没走通（{repo_err}）。{REPO_HINT}"
+        )
+    })?;
     let v: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("解析 GitHub 响应失败: {e}"))?;
+        serde_json::from_str(&out).map_err(|e| format!("解析 GitHub 响应失败: {e}"))?;
     v.get("tag_name")
         .and_then(|t| t.as_str())
         .map(str::to_string)
@@ -376,43 +443,8 @@ fn set_executable(path: &str) -> Result<(), String> {
         .map_err(|e| format!("给 {path} 加执行权限失败: {e}"))
 }
 
-/// 跑一条命令，带超时。超时用 Rust 自己轮询 try_wait 实现（macOS 没有 timeout
-/// 命令，见 infrastructure/system/updates.rs 的同一篇论证）。
-fn run(what: &str, cmd: &mut Command) -> Result<String, String> {
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("{what} 失败：无法执行命令（{e}）"))?;
-    let deadline = Instant::now() + CMD_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(200))
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                return Err(format!(
-                    "{what} 超时（{}s 没跑完，已终止）—— 多半是网络不通或源太慢",
-                    CMD_TIMEOUT.as_secs()
-                ));
-            }
-            Err(e) => return Err(format!("{what} 失败：等待命令退出出错（{e}）")),
-        }
-    }
-
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("{what} 失败：读取输出出错（{e}）"))?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
-    }
-    let err: String = String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect();
-    Err(if err.is_empty() {
-        format!("{what} 失败（退出码 {:?}）", out.status.code())
-    } else {
-        format!("{what} 失败：{err}")
-    })
-}
+/// 跑一条命令，带超时。实现搬到了 `infrastructure::exec`：安装链路要能边跑边
+/// 把输出喂进任务日志，而不只是最后拿一份 stdout。
 
 #[cfg(test)]
 mod tests {

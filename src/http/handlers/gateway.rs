@@ -85,9 +85,16 @@ async fn logs(
 async fn install(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
-) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
+) -> Result<Json<ApiResponse<crate::service::install_job::InstallJobView>>, AppError> {
     require_perm(&user, OPS_GATEWAY_CONTROL)?;
-    Ok(Json(ApiResponse::ok(state.gateway.install()?)))
+    // 安装是分钟级的活：开一个后台任务就返回，进度和日志在任务里看。
+    let gateway = state.gateway.clone();
+    let job = state
+        .install_jobs
+        .start("caddy", "安装 Caddy 网关", move |sink| {
+            gateway.install(sink).map_err(|e| e.message)
+        })?;
+    Ok(Json(ApiResponse::ok(job)))
 }
 
 async fn start(

@@ -87,7 +87,7 @@
     "install_success": "接入网关安装成功",
     "install_fail": "安装失败",
     "install_desc": "安装过程将自动下载并配置 Caddy 最新版",
-    "install_no_docker": "这台机器还没有 Docker。可以先装上它作为退路（宿主机安装失败时自动转容器部署，用的是 Docker 官方脚本 get.docker.com，生产环境建议走发行版仓库安装）：",
+    "install_no_docker": "这台机器还没有 Docker。点下面的按钮，面板会立即安装 Docker，再装网关——过程实时显示，不用你敲命令。",
     "install_takes_a_while": "安装要从 GitHub 下载，通常需要几十秒到几分钟，请不要关闭页面；失败时会给出具体原因和下一步。",
     "running": "运行中",
     "stopped": "已停止",
@@ -191,6 +191,21 @@
     "delete_panel_desc": "这是访问面板的域名入口。删掉之后这个域名打不开面板，面板进程、Docker 和 Caddy 都还在。",
     "panel_badge": "面板"
   },
+  "install": {
+    "starting": "启动中…",
+    "running": "安装中",
+    "success": "安装完成",
+    "failed": "安装失败",
+    "open_tasks": "查看任务",
+    "log_dropped": "更早的 {{n}} 行日志已省略"
+  },
+  "tasks": {
+    "nav": "后台任务",
+    "title": "后台任务",
+    "subtitle": "装 Docker、装 Caddy 这些动作在后台跑，这里能看到进度、结果和完整日志。",
+    "empty": "还没有任何安装任务。装 Docker 或启用网关时会出现在这里。",
+    "loading_log": "读取日志…"
+  },
   "docker": {
     "title": "Docker",
     "containers": "容器管理",
@@ -202,6 +217,9 @@
     "missing_title": "还没有安装 Docker",
     "missing_desc": "面板上的容器、应用与服务和应用市场都依赖 Docker。",
     "missing_note": "命令来自 Docker 官方文档（docs.docker.com）。生产环境建议改用发行版仓库安装。",
+    "missing_install": "立即安装 Docker",
+    "missing_install_hint": "点一下就开始装，进度和日志实时显示；装完自动刷新。",
+    "missing_manual": "或者手动安装",
     "no_containers": "无容器",
     "name": "名称",
     "image": "镜像",

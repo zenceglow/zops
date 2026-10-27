@@ -25,8 +25,9 @@ export async function serverAction(action: 'start' | 'stop' | 'reload') {
 }
 
 export async function installGateway() {
-  const res = await post('/gateway/install');
-  if (!res.success) throw new Error(res.message || 'Failed');
+  const res = await post<import('../../../lib/install').InstallJob>('/gateway/install');
+  if (!res.success || !res.data) throw new Error(res.message || 'Failed');
+  return res.data;
 }
 
 export async function saveGatewayConfig(raw: string) {

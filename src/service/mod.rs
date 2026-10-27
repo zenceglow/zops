@@ -12,6 +12,7 @@ pub mod deploy_job;
 pub mod files;
 pub mod container;
 pub mod gateway;
+pub mod install_job;
 pub mod logs;
 pub mod member;
 pub mod notify;

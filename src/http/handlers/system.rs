@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{Extension, State},
+    extract::{Extension, Path, Query, State},
     routing::{get, post},
     Json, Router,
 };
@@ -13,6 +13,7 @@ use crate::domain::system::SystemOverview;
 use crate::infrastructure::system::{TimezoneInfo, UpdateReport};
 use crate::http::middleware::auth::require_perm;
 use crate::http::AppState;
+use crate::service::install_job::InstallJobView;
 use crate::shared::{ApiResponse, AppError};
 
 /// 端口占用 + 建议的空端口。
@@ -137,6 +138,75 @@ async fn restart_self(
     Ok(Json(ApiResponse::ok(serde_json::json!({
         "restarting": restarting,
     }))))
+}
+
+#[derive(Deserialize)]
+struct InstallBody {
+    /// `caddy` | `docker`
+    kind: String,
+}
+
+/// 开一个后台安装任务。
+///
+/// 请求只负责"开"，立刻返回任务；真正的安装在后台线程里跑，输出逐行写进任务
+/// 日志。装 Docker、装 Caddy 这类动作要跑几十秒到几分钟，挂在请求上迟早会
+/// 演成"转圈等到超时、装没装上说不清"。
+async fn start_install(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<InstallBody>,
+) -> Result<Json<ApiResponse<InstallJobView>>, AppError> {
+    require_perm(&user, OPS_SYSTEM_WRITE)?;
+    let job = match body.kind.as_str() {
+        "caddy" => {
+            let gateway = state.gateway.clone();
+            state
+                .install_jobs
+                .start("caddy", "安装 Caddy 网关", move |sink| {
+                    gateway.install(sink).map_err(|e| e.message)
+                })?
+        }
+        "docker" => state
+            .install_jobs
+            .start("docker", "安装 Docker", move |sink| {
+                crate::infrastructure::docker::install::install(sink)
+            })?,
+        other => {
+            return Err(AppError::bad_request(format!(
+                "未知的安装类型「{other}」，只认识 caddy / docker"
+            )))
+        }
+    };
+    Ok(Json(ApiResponse::ok(job)))
+}
+
+#[derive(Deserialize)]
+struct JobQuery {
+    limit: Option<usize>,
+}
+
+async fn list_installs(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<JobQuery>,
+) -> Result<Json<ApiResponse<Vec<InstallJobView>>>, AppError> {
+    require_perm(&user, OPS_SYSTEM_READ)?;
+    Ok(Json(ApiResponse::ok(
+        state.install_jobs.list(q.limit.unwrap_or(20)),
+    )))
+}
+
+async fn get_install(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<u64>,
+) -> Result<Json<ApiResponse<InstallJobView>>, AppError> {
+    require_perm(&user, OPS_SYSTEM_READ)?;
+    state
+        .install_jobs
+        .get(id)
+        .map(|j| Json(ApiResponse::ok(j)))
+        .ok_or_else(|| AppError::not_found("找不到这个安装任务"))
 }
 
 async fn overview(
@@ -373,6 +443,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/release/check", post(check_release))
         .route("/release/apply", post(apply_release))
         .route("/release/restart", post(restart_self))
+        .route("/install/start", post(start_install))
+        .route("/install/jobs", get(list_installs))
+        .route("/install/jobs/{id}", get(get_install))
         .route("/ports", get(ports))
         .route("/overview", get(overview))
         .route("/updates", get(updates))

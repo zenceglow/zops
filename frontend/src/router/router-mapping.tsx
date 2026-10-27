@@ -41,6 +41,7 @@ export const APP_ROUTES: RouteDef[] = [
   { path: '/system/network', lazy: page(() => import('../pages/system/network')) },
   { path: '/network', lazy: page(() => import('../pages/network')) },
   { path: '/system/updates', lazy: page(() => import('../pages/system/updates')) },
+  { path: '/system/tasks', lazy: page(() => import('../pages/system/tasks')) },
 ];
 
 /** Create lazy components once — recreating inside render remounts forever. */

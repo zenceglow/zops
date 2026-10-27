@@ -11,6 +11,7 @@ use crate::service::{
     deploy_job::DeployJobService,
     files::FilesService,
     gateway::GatewayService, logs::LogService, member::MemberService,
+    install_job::InstallJobService,
     notify::NotifyService,
     security::SecurityService,
     selfupdate::SelfUpdateService, setup::SetupService,
@@ -32,6 +33,8 @@ pub struct AppState {
     pub app_market: Arc<AppMarketService>,
     pub files: Arc<FilesService>,
     pub gateway: Arc<GatewayService>,
+    /// 后台安装任务：装 Docker / 装 Caddy。进度与日志都在这里，界面轮询它。
+    pub install_jobs: Arc<InstallJobService>,
     pub caddyfile: Arc<CaddyfileService>,
     /// 存储体检：`ops.db` 的体积、表行数、保留期与压缩。
     pub database: Arc<DatabaseService>,

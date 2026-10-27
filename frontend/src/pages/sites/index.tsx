@@ -11,6 +11,8 @@ import {
   Plus,
 } from 'lucide-react';
 import { Button } from '../../components/ui/button';
+import { toast } from '../../components/ui/sonner';
+import { InstallProgress } from '../../components/install-progress';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Card, CardContent, CardTitle } from '../../components/ui/card';
@@ -93,17 +95,14 @@ export default function SitesPage() {
             <p className="text-sm text-muted-foreground leading-relaxed">
               {t('sites.install_prompt_desc')}
             </p>
-            {/* 没装 Docker 的机器提前把退路亮出来，别等点下去才收到一句干巴巴的失败。 */}
+            {/* 没装 Docker 的机器提前说清楚会怎么装，别等点下去才知道。 */}
             {s.status.docker_available === false && (
               <div className="rounded-xl bg-muted/50 px-4 py-3 text-left text-xs text-muted-foreground">
                 <p>{t('sites.install_no_docker')}</p>
-                <code className="mt-1.5 block break-all font-mono text-[11px]">
-                  curl -fsSL https://get.docker.com | sh
-                </code>
               </div>
             )}
-            <Button onClick={s.handleInstall} disabled={s.installing}>
-              {s.installing ? (
+            <Button onClick={s.handleInstall} disabled={s.installing || !!s.installJob}>
+              {s.installing || s.installJob ? (
                 t('sites.install_doing')
               ) : (
                 <>
@@ -112,6 +111,18 @@ export default function SitesPage() {
                 </>
               )}
             </Button>
+            {/* 装的过程看得见：任务在后台跑，这里每 1.5 秒刷一次日志。 */}
+            <InstallProgress
+              jobId={s.installJob}
+              onDone={(job) => {
+                if (job.status === 'success') {
+                  toast.success(t('sites.install_success'));
+                  s.fetchAll();
+                } else {
+                  toast.error(`${t('sites.install_fail')}：${job.result}`);
+                }
+              }}
+            />
             <p className="text-xs text-muted-foreground">{t('sites.install_desc')}</p>
             <p className="text-[11px] text-muted-foreground/70">{t('sites.install_takes_a_while')}</p>
           </CardContent>

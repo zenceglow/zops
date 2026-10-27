@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::infrastructure::exec::Sink;
 use crate::shared::AppError;
 
 use super::bin::{self, which_caddy};
@@ -105,7 +106,7 @@ impl CaddyProcess {
         super::logs::tail(self, tail)
     }
 
-    pub fn install(&self) -> Result<String, AppError> {
+    pub fn install(&self, sink: &Sink) -> Result<String, AppError> {
         if let Some(d) = self.detect_docker() {
             return Err(AppError::bad_request(format!(
                 "已检测到 Caddy 容器 `{}`，面板会自动接管它，无需安装",
@@ -118,8 +119,7 @@ impl CaddyProcess {
 
         // 网关装在宿主机上，不装成容器。原因见 `install` 模块开头：容器里拿不到真实
         // IP、读不到访问日志、也说不清当前生效的是哪份配置 —— 而这正是面板的网络监控
-        // 和访问统计赖以工作的三样东西。以前这里"在 Linux 上优先走容器"是为了把 Caddy
-        // 挡在宿主机包管理之外，代价太大，不值。
+        // 和访问统计赖以工作的三样东西。
         let result = if cfg!(target_os = "macos") {
             // macOS 上装网关只是为了本地开发，brew 最省事，也不用 root 之外的东西。
             let output = std::process::Command::new("brew")
@@ -133,10 +133,30 @@ impl CaddyProcess {
                 Err(AppError::internal(format!("安装失败: {stderr}")))
             }
         } else if cfg!(target_os = "linux") {
-            install::install_host()            .map_err(|e| {
-                // 宿主机装不上（没有 curl、GitHub 不可达、不是 root……）时还能退回容器，
-                // 否则用户面对的是一个连按钮都点不动的网关页。把代价写在返回值里，别让
-                // 它变成一次静悄悄的降级。
+            let host = install::install_host_with(sink);
+
+            // 宿主机装不上、而且这台机器连 Docker 都没有：先自动把它装上再重试一次。
+            // 以前这里只给一行「请先安装 Docker」的提示 —— 用户装这个面板就是为了不用
+            // 自己敲这些命令，把下一步原样丢回给他等于这个页面没做完。
+            let host = match host {
+                Ok(m) => Ok(m),
+                Err(e) if !docker::available() => {
+                    sink(&format!("宿主机安装失败：{e}"));
+                    sink("这台机器没有 Docker —— 先自动安装 Docker，再重试宿主机安装");
+                    match crate::infrastructure::docker::install::install(sink) {
+                        Ok(m) => {
+                            sink(&m);
+                            install::install_host_with(sink)
+                                .map_err(|e2| format!("{e}；装了 Docker 之后重试仍然失败：{e2}"))
+                        }
+                        Err(de) => Err(format!("{e}；自动安装 Docker 也失败了：{de}")),
+                    }
+                }
+                Err(e) => Err(e),
+            };
+
+            host.map_err(|e| {
+                // Docker 已经在了就退回容器网关，但不许悄悄降级：把代价写清楚。
                 if docker::available() {
                     match docker::install_default() {
                         Ok(m) => AppError::internal(format!(
@@ -147,12 +167,7 @@ impl CaddyProcess {
                         Err(d) => AppError::internal(format!("宿主机部署失败（{e}），退回容器也失败了（{d}）")),
                     }
                 } else {
-                    // Docker 都没装的机器，错误里必须把退路给全 —— 不然用户看到的
-                    // 就是一句干巴巴的失败，不知道下一步能干什么。
-                    AppError::internal(format!(
-                        "{e}\n这台机器也没有 Docker：{DOCKER_INSTALL_HINT}；\
-                         装好后回来重试，宿主机那条路修好（root / 可用软件源）就不用走容器。"
-                    ))
+                    AppError::internal(format!("{e}\n{DOCKER_INSTALL_HINT}"))
                 }
             })
         } else {

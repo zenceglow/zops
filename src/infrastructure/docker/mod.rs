@@ -1,4 +1,5 @@
 pub mod client;
+pub mod install;
 
 pub use client::{DockerClient, JunkSummary, PruneRequest, PruneResult};
 

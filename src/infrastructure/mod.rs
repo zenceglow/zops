@@ -3,6 +3,7 @@
 pub mod caddy;
 pub mod db;
 pub mod docker;
+pub mod exec;
 pub mod fs;
 pub mod geoip;
 pub mod hostctl;

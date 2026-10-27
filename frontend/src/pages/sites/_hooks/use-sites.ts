@@ -27,6 +27,8 @@ export function useSites() {
   const [versions, setVersions] = useState<CaddyfileVersion[]>([]);
   const [loadingVersions, setLoadingVersions] = useState(false);
   const [installing, setInstalling] = useState(false);
+  /** 正在盯着的安装任务。进度和日志在卡片里实时显示。 */
+  const [installJob, setInstallJob] = useState<number | null>(null);
   /** 启动/停止/重载正在进行。按钮点下去到状态回读之间会有空档，不能让人连点。 */
   const [acting, setActing] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
@@ -78,18 +80,19 @@ export function useSites() {
   const handleInstall = useCallback(async () => {
     setInstalling(true);
     try {
-      await installGateway();
-      toast.success(t('sites.install_success'));
-      fetchAll();
+      // 安装是后台任务：拿到任务 id 就交给进度组件去盯，不再干等一个可能几分钟
+      // 的请求。装完了那一下由组件回调触发刷新。
+      const job = await installGateway();
+      setInstallJob(job.id);
     } catch (e) {
-      // 带上后端原话：装失败的原因五花八门（GitHub 不可达 / 没 root / 没 Docker），
+      // 带上后端原话：装失败的原因五花八门（源不可达 / 没 root / 没权限），
       // 一句"安装失败"等于没说，用户不知道下一步能干什么。
       toast.error(
         `${t('sites.install_fail')}：${e instanceof Error ? e.message : ''}`,
       );
     }
     setInstalling(false);
-  }, [fetchAll, t]);
+  }, [t]);
 
   const saveConfig = useCallback(async () => {
     try {
@@ -172,6 +175,8 @@ export function useSites() {
     loadVersions,
     restoreVersion,
     installing,
+    installJob,
+    fetchAll,
     acting,
     showAdd,
     setShowAdd,

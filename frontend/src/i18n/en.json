@@ -87,7 +87,7 @@
     "install_success": "Gateway installed successfully",
     "install_fail": "Installation failed",
     "install_desc": "The installer will download and configure the latest Caddy automatically",
-    "install_no_docker": "Docker is not installed on this machine. You can install it first as a fallback (used if the host install fails; this is Docker's official script get.docker.com — for production, prefer the distro repository steps):",
+    "install_no_docker": "Docker is not on this machine yet. Hit the button and the panel installs Docker right away, then the gateway — live progress, no commands to copy.",
     "install_takes_a_while": "The installer downloads from GitHub — usually tens of seconds to a few minutes. Keep this page open; a failure comes back with a concrete reason and next steps.",
     "running": "Running",
     "stopped": "Stopped",
@@ -191,6 +191,21 @@
     "delete_panel_desc": "This domain is the panel entrance. Removing it stops the domain from opening the panel. The panel process, Docker, and Caddy stay.",
     "panel_badge": "Panel"
   },
+  "install": {
+    "starting": "Starting…",
+    "running": "Installing",
+    "success": "Installed",
+    "failed": "Install failed",
+    "open_tasks": "View task",
+    "log_dropped": "{{n}} earlier lines omitted"
+  },
+  "tasks": {
+    "nav": "Background tasks",
+    "title": "Background tasks",
+    "subtitle": "Docker and Caddy installs run in the background — progress, result and the full log are here.",
+    "empty": "No install tasks yet. They show up when you install Docker or enable the gateway.",
+    "loading_log": "Loading log…"
+  },
   "docker": {
     "title": "Docker",
     "containers": "Containers",
@@ -202,6 +217,9 @@
     "missing_title": "Docker is not installed yet",
     "missing_desc": "Containers, Apps & services, and the Market all depend on Docker.",
     "missing_note": "Command comes from the official Docker docs (docs.docker.com). Prefer the distro repository for production.",
+    "missing_install": "Install Docker now",
+    "missing_install_hint": "Starts right away; progress and logs stream live, and the page refreshes when it is done.",
+    "missing_manual": "Or install it manually",
     "no_containers": "No containers",
     "name": "Name",
     "image": "Image",

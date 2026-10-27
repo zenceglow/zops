@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router-dom';
 import { BrandLogo } from '../brand-logo';
+import { TaskIndicator } from '../task-indicator';
 import { SIDEBAR_GROUPS } from '../../router/sider-menu';
 import { isParent, pathMatches } from '../../lib/sidebar-config';
 import useUserStore from '../../stores/user.store';
@@ -34,6 +35,8 @@ function useSectionLabel() {
   if (pathname === '/about') return t('about.title');
   if (pathname === '/settings/system') return t('settings.system');
   if (pathname === '/settings/panel') return t('settings.panel');
+  // 后台任务从顶栏图标进，不在 Dock 里，单独列一下。
+  if (pathname.startsWith('/system/tasks')) return t('tasks.nav');
   for (const group of SIDEBAR_GROUPS) {
     for (const item of group.items) {
       if (isParent(item)) {
@@ -89,6 +92,7 @@ export function MenuBar() {
       )}
 
       <div className="ml-auto flex items-center gap-3 text-muted-foreground">
+        <TaskIndicator />
         <span className="tabular-nums">{time}</span>
         {user?.username && <span className="max-w-32 truncate">{user.username}</span>}
       </div>

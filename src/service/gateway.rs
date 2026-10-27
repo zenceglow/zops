@@ -55,9 +55,10 @@ impl GatewayService {
         self.caddy.logs(tail)
     }
 
-    pub fn install(&self) -> Result<serde_json::Value, AppError> {
-        let message = self.caddy.install()?;
-        Ok(serde_json::json!({ "ok": true, "message": message }))
+    /// 装网关。`sink` 收安装过程的每一行输出 —— 安装跑在后台任务里，界面靠它
+    /// 显示进度，而不是一个转圈的按钮。
+    pub fn install(&self, sink: &crate::infrastructure::exec::Sink) -> Result<String, AppError> {
+        self.caddy.install(sink)
     }
 
     pub fn start(&self) -> Result<(), AppError> {
