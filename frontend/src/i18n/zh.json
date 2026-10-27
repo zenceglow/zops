@@ -87,7 +87,7 @@
     "install_success": "接入网关安装成功",
     "install_fail": "安装失败",
     "install_desc": "安装过程将自动下载并配置 Caddy 最新版",
-    "install_no_docker": "这台机器还没有 Docker。可以先装上它作为退路（宿主机安装失败时自动转容器部署）：",
+    "install_no_docker": "这台机器还没有 Docker。可以先装上它作为退路（宿主机安装失败时自动转容器部署，用的是 Docker 官方脚本 get.docker.com，生产环境建议走发行版仓库安装）：",
     "install_takes_a_while": "安装要从 GitHub 下载，通常需要几十秒到几分钟，请不要关闭页面；失败时会给出具体原因和下一步。",
     "running": "运行中",
     "stopped": "已停止",

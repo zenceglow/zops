@@ -22,9 +22,13 @@ const CMD_TIMEOUT: Duration = Duration::from_secs(180);
 /// 查最新版本号这种小请求给短一点。
 const API_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Docker 官方安装脚本。宿主机装不了网关时的退路，错误信息里要原样给到。
-pub const DOCKER_INSTALL_HINT: &str =
-    "可先安装 Docker：curl -fsSL https://get.docker.com | sh && systemctl enable --now docker";
+/// Docker 官方 convenience script（get.docker.com，docs.docker.com 安装页有收录）。
+/// 宿主机装不了网关时的退路，错误信息里要原样给到。
+/// ⚠️ 官方文档注明它不建议用于生产（不可定制、默认装最新稳定版）；生产级安装
+/// 走各发行版的仓库步骤。RPM 系装完不会自启，所以要补 systemctl enable。
+pub const DOCKER_INSTALL_HINT: &str = "可先装 Docker（官方脚本，开发/快速场景用）：\
+ curl -fsSL https://get.docker.com -o get-docker.sh && sh get-docker.sh && systemctl enable --now docker；\
+ 生产环境建议按 docs.docker.com/engine/install/ 走发行版仓库安装";
 
 /// 和面板其它部分约定好的位置，改这里等于改全站契约。
 pub const BIN_PATH: &str = "/usr/local/bin/caddy";

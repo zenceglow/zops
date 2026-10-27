@@ -87,7 +87,7 @@
     "install_success": "Gateway installed successfully",
     "install_fail": "Installation failed",
     "install_desc": "The installer will download and configure the latest Caddy automatically",
-    "install_no_docker": "Docker is not installed on this machine. You can install it first as a fallback (used if the host install fails):",
+    "install_no_docker": "Docker is not installed on this machine. You can install it first as a fallback (used if the host install fails; this is Docker's official script get.docker.com — for production, prefer the distro repository steps):",
     "install_takes_a_while": "The installer downloads from GitHub — usually tens of seconds to a few minutes. Keep this page open; a failure comes back with a concrete reason and next steps.",
     "running": "Running",
     "stopped": "Stopped",
