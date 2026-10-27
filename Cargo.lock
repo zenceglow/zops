@@ -3901,7 +3901,7 @@ dependencies = [
 
 [[package]]
 name = "zenceglow-ops"
-version = "0.2.67"
+version = "0.2.68"
 dependencies = [
  "anyhow",
  "argon2 0.5.3",
