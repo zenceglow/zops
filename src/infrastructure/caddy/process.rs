@@ -6,7 +6,7 @@ use crate::shared::AppError;
 use super::bin::{self, which_caddy};
 use super::docker::{self, DockerCaddy};
 use super::fmt;
-use super::install;
+use super::install::{self, DOCKER_INSTALL_HINT};
 use super::logs::GatewayLog;
 
 pub struct CaddyProcess {
@@ -66,6 +66,7 @@ impl CaddyProcess {
                 bin_path: format!("docker:{}", d.container),
                 config_modified: modified_ms(&caddyfile_path),
                 caddyfile_path,
+                docker_available: true,
             };
         }
 
@@ -94,6 +95,8 @@ impl CaddyProcess {
             bin_path: bin,
             config_modified: modified_ms(&caddyfile_path),
             caddyfile_path,
+            // 未安装页的引导要用它：机器上连 Docker 都没有时，提示语不一样。
+            docker_available: docker::available(),
         }
     }
 
@@ -130,7 +133,7 @@ impl CaddyProcess {
                 Err(AppError::internal(format!("安装失败: {stderr}")))
             }
         } else if cfg!(target_os = "linux") {
-            install::install_host().map_err(|e| {
+            install::install_host()            .map_err(|e| {
                 // 宿主机装不上（没有 curl、GitHub 不可达、不是 root……）时还能退回容器，
                 // 否则用户面对的是一个连按钮都点不动的网关页。把代价写在返回值里，别让
                 // 它变成一次静悄悄的降级。
@@ -144,7 +147,12 @@ impl CaddyProcess {
                         Err(d) => AppError::internal(format!("宿主机部署失败（{e}），退回容器也失败了（{d}）")),
                     }
                 } else {
-                    AppError::internal(e)
+                    // Docker 都没装的机器，错误里必须把退路给全 —— 不然用户看到的
+                    // 就是一句干巴巴的失败，不知道下一步能干什么。
+                    AppError::internal(format!(
+                        "{e}\n这台机器也没有 Docker：{DOCKER_INSTALL_HINT}；\
+                         装好后回来重试，宿主机那条路修好（root / curl / GitHub 可达）就不用走容器。"
+                    ))
                 }
             })
         } else {
@@ -336,6 +344,8 @@ pub struct GatewayStatusSnapshot {
     /// 配置文件的最后修改时间（Unix 毫秒）。界面拿它回答"我改的那份到底生效了没"。
     pub config_modified: Option<u64>,
     pub caddyfile_path: String,
+    /// 这台机器上 Docker 守护进程是否可用（未安装网关时的引导文案用）。
+    pub docker_available: bool,
 }
 
 fn modified_ms(path: &str) -> Option<u64> {

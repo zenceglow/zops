@@ -81,8 +81,12 @@ export function useSites() {
       await installGateway();
       toast.success(t('sites.install_success'));
       fetchAll();
-    } catch {
-      toast.error(t('sites.install_fail'));
+    } catch (e) {
+      // 带上后端原话：装失败的原因五花八门（GitHub 不可达 / 没 root / 没 Docker），
+      // 一句"安装失败"等于没说，用户不知道下一步能干什么。
+      toast.error(
+        `${t('sites.install_fail')}：${e instanceof Error ? e.message : ''}`,
+      );
     }
     setInstalling(false);
   }, [fetchAll, t]);

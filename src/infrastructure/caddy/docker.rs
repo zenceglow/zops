@@ -262,7 +262,10 @@ pub fn validate(container: &str, raw: &str) -> Result<(), String> {
 /// the host yet; requires 80/443 to be free.
 pub fn install_default() -> Result<String, String> {
     if !available() {
-        return Err("未检测到 Docker，无法自动安装网关".into());
+        return Err(format!(
+            "未检测到 Docker，无法自动安装网关。{}",
+            crate::infrastructure::caddy::install::DOCKER_INSTALL_HINT
+        ));
     }
     if detect().is_some() {
         return Ok("已存在 Caddy 容器，无需安装".into());

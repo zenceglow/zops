@@ -14,6 +14,17 @@
 //! systemd 单元、把配置目录建好。启停重载都在 `CaddyProcess` 里，不在这儿做。
 
 use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// 单条命令的超时。安装走外网（GitHub API + release 下载），国内机器上不设超时
+/// 的 curl 会挂几分钟到永远 —— 界面上就是"启用网关卡住了"。
+const CMD_TIMEOUT: Duration = Duration::from_secs(180);
+/// 查最新版本号这种小请求给短一点。
+const API_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Docker 官方安装脚本。宿主机装不了网关时的退路，错误信息里要原样给到。
+pub const DOCKER_INSTALL_HINT: &str =
+    "可先安装 Docker：curl -fsSL https://get.docker.com | sh && systemctl enable --now docker";
 
 /// 和面板其它部分约定好的位置，改这里等于改全站契约。
 pub const BIN_PATH: &str = "/usr/local/bin/caddy";
@@ -84,8 +95,12 @@ pub fn install_host() -> Result<String, String> {
             &format!("下载 Caddy {version}"),
             Command::new("curl").args([
                 "-fsSL",
+                "--connect-timeout",
+                "10",
                 "--retry",
                 "2",
+                "-m",
+                &CMD_TIMEOUT.as_secs().to_string(),
                 "-o",
                 &tarball.to_string_lossy(),
                 &url,
@@ -177,12 +192,21 @@ fn latest_tag() -> Result<String, String> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            // 不设超时的 curl 在 GitHub 不可达的机器上会挂到天荒地老。
+            "--connect-timeout",
+            "10",
+            "-m",
+            &API_TIMEOUT.as_secs().to_string(),
             "https://api.github.com/repos/caddyserver/caddy/releases/latest",
         ])
         .output()
         .map_err(|e| format!("无法执行 curl: {e}"))?;
     if !out.status.success() {
-        return Err("取 Caddy 最新版本失败（GitHub 不可达或被限流）".into());
+        return Err(format!(
+            "取 Caddy 最新版本失败（GitHub 不可达或被限流，{API_TIMEOUT:?} 内没有响应）。\
+             可手动下载发布包放到 {} 后重试，或给面板配好代理。",
+            BIN_PATH
+        ));
     }
     let v: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("解析 GitHub 响应失败: {e}"))?;
@@ -222,10 +246,33 @@ fn set_executable(path: &str) -> Result<(), String> {
         .map_err(|e| format!("给 {path} 加执行权限失败: {e}"))
 }
 
+/// 跑一条命令，带超时。超时用 Rust 自己轮询 try_wait 实现（macOS 没有 timeout
+/// 命令，见 infrastructure/system/updates.rs 的同一篇论证）。
 fn run(what: &str, cmd: &mut Command) -> Result<String, String> {
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("{what} 失败：无法执行命令（{e}）"))?;
+    let deadline = Instant::now() + CMD_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(200))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                return Err(format!(
+                    "{what} 超时（{}s 没跑完，已终止）—— 多半是网络不通，检查 GitHub 可达性",
+                    CMD_TIMEOUT.as_secs()
+                ));
+            }
+            Err(e) => return Err(format!("{what} 失败：等待命令退出出错（{e}）")),
+        }
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("{what} 失败：读取输出出错（{e}）"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
     }

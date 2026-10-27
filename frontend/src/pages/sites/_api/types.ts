@@ -10,6 +10,8 @@ export interface GatewayStatus {
   /** 配置文件最后修改时间（Unix 毫秒）；文件不存在时为 null。 */
   config_modified: number | null;
   caddyfile_path: string;
+  /** 这台机器上 Docker 守护进程是否可用（未安装页的引导文案用）。 */
+  docker_available?: boolean;
 }
 
 export interface GatewayLog {

@@ -93,6 +93,15 @@ export default function SitesPage() {
             <p className="text-sm text-muted-foreground leading-relaxed">
               {t('sites.install_prompt_desc')}
             </p>
+            {/* 没装 Docker 的机器提前把退路亮出来，别等点下去才收到一句干巴巴的失败。 */}
+            {s.status.docker_available === false && (
+              <div className="rounded-xl bg-muted/50 px-4 py-3 text-left text-xs text-muted-foreground">
+                <p>{t('sites.install_no_docker')}</p>
+                <code className="mt-1.5 block break-all font-mono text-[11px]">
+                  curl -fsSL https://get.docker.com | sh
+                </code>
+              </div>
+            )}
             <Button onClick={s.handleInstall} disabled={s.installing}>
               {s.installing ? (
                 t('sites.install_doing')
@@ -104,6 +113,7 @@ export default function SitesPage() {
               )}
             </Button>
             <p className="text-xs text-muted-foreground">{t('sites.install_desc')}</p>
+            <p className="text-[11px] text-muted-foreground/70">{t('sites.install_takes_a_while')}</p>
           </CardContent>
         </Card>
       </div>
