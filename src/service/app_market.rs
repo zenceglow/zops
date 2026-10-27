@@ -301,7 +301,7 @@ impl AppMarketService {
             network: r.network.clone(),
             image: spec.image.to_string(),
             compose: render_compose(&spec, &r, true),
-            script: render_script(&spec),
+            script: render_script(&spec, &r),
             volumes: spec.volumes.iter().map(|v| v.host.to_string()).collect(),
             checks,
             blocked,
@@ -397,7 +397,7 @@ impl AppMarketService {
         let marker_body = serde_json::to_string_pretty(&marker)
             .map_err(|e| AppError::internal(format!("写安装标记失败：{e}")))?;
 
-        let script = render_script(&spec);
+        let script = render_script(&spec, &r);
         let files: Vec<(&str, String)> = vec![
             ("docker-compose.yml", render_compose(&spec, &r, false)),
             ("deploy.sh", script.clone()),
@@ -885,18 +885,37 @@ fn render_compose(spec: &AppSpec, r: &Resolved, mask_secrets: bool) -> String {
         }
     }
 
+    // 环境变量的三条规范（改这里之前先看完，测试 `env_is_rendered_as_mapping_not_quoted_list`
+    // 与 `empty_optional_env_is_omitted` 就是守这三条的）：
+    //
+    // 1. **必须写成映射形式**（`KEY: 'value'`），不能写 `- KEY='value'`。
+    //    compose 对列表形式 `- KEY=...` 的处理是"等号右边整串就是值"，**不做**引号
+    //    剥离 —— 于是密码实际变成 `'Yc2026!'`（带引号），客户端拿干净的值去连就是
+    //    1045；redis 那边更绕：它的启动命令原样吃 env，于是口令真的成了带引号的那串。
+    //    映射形式的引号由 YAML 解析器吃掉，容器拿到的是干净的值。
+    // 2. 值一律走 `yaml_single`（单引号标量，内部单引号写两遍）。密码里的 `#`、`:`、
+    //    前导空格裸写会被 YAML 悄悄吃掉，且不报错。
+    // 3. 空的可选项**不写**：`KEY: ''` 在容器里是"这个变量存在且为空"，和 `docker run -e KEY`
+    //    的语义不同，有的镜像靠 `[ -v KEY ]` 分支。
     s.push_str("    environment:\n");
-    s.push_str(&format!("      - TZ={TZ}\n"));
+    s.push_str(&format!("      TZ: {}\n", yaml_single(TZ)));
     for (k, v) in &spec.fixed_env {
-        s.push_str(&format!("      - {k}={}\n", yaml_single(v)));
+        s.push_str(&format!("      {k}: {}\n", yaml_single(v)));
     }
     for (key, value, secret) in &r.env {
+        // 空的可选项不写进 compose：`KEY: ''` 在容器里是「这个变量存在，且为空」，
+        // 而 `docker run -e KEY` 语义下有的镜像用 `[ -v KEY ]` 判断分支，会走进
+        // 另一条路。不写才是「没设过」。必填项为空在 resolve() 里已经挡掉了，
+        // 所以走到这里的空值一定是可选参数。
+        if value.is_empty() {
+            continue;
+        }
         let shown = if mask_secrets && *secret {
             "******".to_string()
         } else {
             escape_dollars(value)
         };
-        s.push_str(&format!("      - {key}={}\n", yaml_single(&shown)));
+        s.push_str(&format!("      {key}: {}\n", yaml_single(&shown)));
     }
 
     if !spec.volumes.is_empty() {
@@ -950,16 +969,92 @@ fn render_compose(spec: &AppSpec, r: &Resolved, mask_secrets: bool) -> String {
 ///
 /// **没有 `docker build`**：这些都是官方镜像，装 = 拉 + 起。走部署任务通道骨架
 /// 那份脚本会因为一句 `docker build` 直接失败（那个 Dockerfile 是等用户传二进制的）。
-fn render_script(spec: &AppSpec) -> String {
-    format!(
+///
+/// 起完不算完：还要回答"口令到底生没生效"。数据目录是上一次留下的时，镜像不会
+/// 重新初始化，真实口令可能根本不是这次填的那个 —— 那时候客户端拿新口令连，
+/// 只会收到一句 1045/NOAUTH，看不出为什么。所以自检**先带口令、再试免密**，
+/// 命中哪条就直说哪条。
+fn render_script(spec: &AppSpec, r: &Resolved) -> String {
+    let mut s = format!(
         "# {} {} 的安装脚本（ZOPS 应用市场生成）。\n\
          # 工作目录就是部署目录：compose、数据目录都在这儿。\n\
          # 基础设施应用没有构建步骤：拉镜像、起容器。\n\
          docker compose pull\n\
-         docker compose up -d\n\
-         docker compose ps\n",
+         docker compose up -d\n",
         spec.name, spec.version
-    )
+    );
+    let name = &r.name;
+    if let Some(probe) = login_probe(spec.id) {
+        s.push_str(&format!(
+            "\n# 等容器能接受 exec（首次初始化数据目录要几十秒），最多 60 秒。\n\
+             i=0\n\
+             while ! docker compose exec -T {name} true >/dev/null 2>&1; do\n\
+             \x20 i=$((i+1))\n\
+             \x20 [ \"$i\" -ge 30 ] && break\n\
+             \x20 sleep 2\n\
+             done\n\
+             \n\
+             # 口令自检：先试这次填的口令，再试免密。\n\
+             if docker compose exec -T {name} sh -c {with} >/dev/null 2>&1; then\n\
+             \x20 echo \"[ZOPS] 口令可用（这次填的那份生效了）\"\n",
+            with = shell_quote(probe.with),
+        ));
+        if let Some(without) = probe.without {
+            s.push_str(&format!(
+                "elif docker compose exec -T {name} sh -c {without} >/dev/null 2>&1; then\n\
+                 \x20 echo \"[ZOPS] 这个数据目录的口令**不是**这次填的那份（免密能用）\"\n\
+                 \x20 echo \"[ZOPS] 数据目录早于本次初始化时就是这个结果；要按新口令重建，先把 ./data 挪走再装\"\n",
+                without = shell_quote(without),
+            ));
+        }
+        s.push_str(&format!(
+            "else\n\
+             \x20 echo \"[ZOPS] 口令对不上、或容器还没起来：docker compose logs {name}\"\n\
+             fi\n"
+        ));
+    }
+    s.push_str("docker compose ps\n");
+    s
+}
+
+/// 登录自检要跑的命令（在容器里执行；口令从容器自己的环境变量取，
+/// 不写进脚本 —— 脚本会落在部署目录里，没必要再存一份明文）。
+struct Probe {
+    /// 带口令。能过就说明这次填的口令生效了。
+    with: &'static str,
+    /// 免密。能过就说明数据目录里的 root 压根没有密码（早先初始化留下的）。
+    /// `None` = 这个应用没有"免密"这一档。
+    without: Option<&'static str>,
+}
+
+fn login_probe(app: &str) -> Option<Probe> {
+    match app {
+        // ⚠️ 不能拿 `mysqladmin ping` 判口令对错：它在 1045 时**也返回 0**
+        // （官方说明：只要服务器在跑就算成功，鉴权失败也算在跑）。必须跑一条真
+        // 要鉴权的语句。
+        "mysql" => Some(Probe {
+            with: r#"mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "SELECT 1""#,
+            without: Some(r#"mysql -uroot -e "SELECT 1""#),
+        }),
+        // redis 的口令不是"连上再说"，是握手的一部分：口令不对回的是 NOAUTH，
+        // 不会 PONG —— 所以要看输出，不能只看退出码。
+        "redis" => Some(Probe {
+            with: r#"test "$(redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ping)" = PONG"#,
+            without: Some(r#"test "$(redis-cli ping)" = PONG"#),
+        }),
+        // postgres 容器里的 unix socket 是 trust，本地连根本不看口令，所以它没有
+        // "免密"这一档；要验口令只能走 TCP + PGPASSWORD。
+        "postgres" => Some(Probe {
+            with: r#"PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 1""#,
+            without: None,
+        }),
+        _ => None,
+    }
+}
+
+/// 用单引号包成 shell 参数里的一个词。命令里没有单引号（都是双引号），够用。
+fn shell_quote(cmd: &str) -> String {
+    format!("'{cmd}'")
 }
 
 fn read_marker(dir: &str) -> Option<AppMarker> {
@@ -1099,12 +1194,47 @@ mod tests {
         let r = resolve(&spec, &o).unwrap();
         let yaml = render_compose(&spec, &r, false);
         assert!(
-            yaml.contains("- MYSQL_ROOT_PASSWORD='a$$b'"),
+            yaml.contains("MYSQL_ROOT_PASSWORD: 'a$$b'"),
             "compose 里应该是转义后的 a$$b：\n{yaml}"
         );
     }
 
-    /// `#` 和 `'` 不处理就会把 YAML 写坏，而且是**不报错**地写坏。
+    /// 环境变量必须是**映射**形式。
+    ///
+    /// 真机上踩过：写成列表形式 `- KEY='值'`，compose 把等号右边整串当值，单引号
+    /// 原样进了容器 —— MySQL 的 root 口令实际变成 `'Yc2026!'`（带引号），客户端
+    /// 拿干净的值去连就是 1045；redis 那边因为启动命令原样吃 env，口令真的成了
+    /// 带引号的那串。这条测试就是防它回潮。
+    #[test]
+    fn env_is_rendered_as_mapping_not_quoted_list() {
+        let spec = app_catalog::find("redis").unwrap();
+        let o = with_env(opts("redis"), "REDIS_PASSWORD", "Yc2026!");
+        let r = resolve(&spec, &o).unwrap();
+        let yaml = render_compose(&spec, &r, false);
+
+        assert!(yaml.contains("REDIS_PASSWORD: 'Yc2026!'"), "{yaml}");
+        for line in yaml.lines().filter(|l| l.trim_start().starts_with("- ")) {
+            assert!(
+                !line.contains('='),
+                "环境变量不能写成列表形式（引号会进容器）：{line}\n{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_optional_env_is_omitted() {
+        let spec = app_catalog::find("mysql").unwrap();
+        let o = with_env(opts("mysql"), "MYSQL_ROOT_PASSWORD", "hunter2");
+        let r = resolve(&spec, &o).unwrap();
+        let yaml = render_compose(&spec, &r, false);
+
+        // 没填的可选项不写进 compose，而不是写一个空值。
+        assert!(!yaml.contains("MYSQL_USER"), "{yaml}");
+        assert!(!yaml.contains("MYSQL_PASSWORD"), "{yaml}");
+        assert!(!yaml.contains(": ''"), "{yaml}");
+        assert!(yaml.contains("MYSQL_DATABASE: 'app'"), "{yaml}");
+    }
+
     #[test]
     fn awkward_characters_are_quoted_safely() {
         assert_eq!(yaml_single("a#b"), "'a#b'");
@@ -1115,7 +1245,7 @@ mod tests {
         let o = with_env(opts("postgres"), "POSTGRES_PASSWORD", "a#b'c");
         let r = resolve(&spec, &o).unwrap();
         let yaml = render_compose(&spec, &r, false);
-        assert!(yaml.contains("- POSTGRES_PASSWORD='a#b''c'"), "{yaml}");
+        assert!(yaml.contains("POSTGRES_PASSWORD: 'a#b''c'"), "{yaml}");
     }
 
     /// 预览必须遮住密码：它是给人看、会被复制粘贴的。
@@ -1126,13 +1256,13 @@ mod tests {
         let r = resolve(&spec, &o).unwrap();
 
         let shown = render_compose(&spec, &r, true);
-        assert!(shown.contains("- MYSQL_ROOT_PASSWORD='******'"), "{shown}");
+        assert!(shown.contains("MYSQL_ROOT_PASSWORD: '******'"), "{shown}");
         assert!(!shown.contains("hunter2"), "预览里不该出现明文密码");
 
         let real = render_compose(&spec, &r, false);
-        assert!(real.contains("- MYSQL_ROOT_PASSWORD='hunter2'"), "{real}");
+        assert!(real.contains("MYSQL_ROOT_PASSWORD: 'hunter2'"), "{real}");
         // 非机密字段照常显示 —— 全遮住就没法核对参数了。
-        assert!(real.contains("- MYSQL_DATABASE='app'"));
+        assert!(real.contains("MYSQL_DATABASE: 'app'"));
     }
 
     /// 照这台机器的既有习惯：接 local、自启、时区、日志轮转；**没有 build**。
@@ -1146,7 +1276,7 @@ mod tests {
         assert!(yaml.contains("image: mysql:8.4"), "{yaml}");
         assert!(!yaml.contains("build:"), "基础设施应用不该有构建步骤：\n{yaml}");
         assert!(yaml.contains("restart: always"), "{yaml}");
-        assert!(yaml.contains("- TZ=Asia/Shanghai"), "{yaml}");
+        assert!(yaml.contains("TZ: 'Asia/Shanghai'"), "{yaml}");
         assert!(yaml.contains("max-size"), "要日志轮转：\n{yaml}");
         assert!(yaml.contains("    networks:\n      - local\n"), "{yaml}");
         assert!(yaml.contains("  local:\n    name: local\n    external: true\n"), "{yaml}");
@@ -1188,9 +1318,53 @@ mod tests {
     #[test]
     fn install_script_has_no_build_step() {
         let spec = app_catalog::find("postgres").unwrap();
-        let s = render_script(&spec);
+        let o = with_env(opts("postgres"), "POSTGRES_PASSWORD", "pw");
+        let r = resolve(&spec, &o).unwrap();
+        let s = render_script(&spec, &r);
         assert!(s.contains("docker compose up -d"), "{s}");
         assert!(!s.contains("docker build"), "不该有构建步骤：\n{s}");
+        // 起完要自检口令：先带口令，再试免密。
+        assert!(s.contains("PGPASSWORD") || s.contains("pg_isready"), "{s}");
+    }
+
+    /// 装失败过、或者数据目录是旧的，口令很可能不是这次填的那个 —— 脚本要能
+    /// 自己分辨"口令生效了"和"这个目录其实是免密的"，别让人对着 1045 猜。
+    #[test]
+    fn script_probes_password_then_passwordless() {
+        let spec = app_catalog::find("mysql").unwrap();
+        let o = with_env(opts("mysql"), "MYSQL_ROOT_PASSWORD", "hunter2");
+        let r = resolve(&spec, &o).unwrap();
+        let s = render_script(&spec, &r);
+
+        // 必须用真要鉴权的语句：`mysqladmin ping` 在 1045 时也返回 0，判不出口令对错。
+        assert!(!s.contains("mysqladmin ping"), "ping 判不出口令对错：\n{s}");
+        assert!(s.contains(r#"-p"$MYSQL_ROOT_PASSWORD" -e "SELECT 1""#), "{s}");
+        assert!(
+            s.contains(r#"mysql -uroot -e "SELECT 1""#),
+            "要有免密那条退路：\n{s}"
+        );
+        // 两条的顺序不能反：先口令，再免密。
+        let with = s.find(r#"-p"$MYSQL_ROOT_PASSWORD""#).unwrap();
+        let without = s.find(r#"mysql -uroot -e "SELECT 1""#).unwrap();
+        assert!(with < without, "应该先试口令、再试免密：\n{s}");
+        // 脚本里不出现明文口令。
+        assert!(!s.contains("hunter2"), "{s}");
+
+        // redis 的启动命令原样吃 env，所以它的自检要认 PONG，而不是看退出码。
+        let redis = app_catalog::find("redis").unwrap();
+        let ro = with_env(opts("redis"), "REDIS_PASSWORD", "hunter2");
+        let rr = resolve(&redis, &ro).unwrap();
+        let rs = render_script(&redis, &rr);
+        assert!(rs.contains("= PONG"), "{rs}");
+        assert!(!rs.contains("hunter2"), "{rs}");
+
+        // postgres 没有"免密"这一档：只留一条带口令的，别渲染成 elif 假分支。
+        let pg = app_catalog::find("postgres").unwrap();
+        let po = with_env(opts("postgres"), "POSTGRES_PASSWORD", "hunter2");
+        let pr = resolve(&pg, &po).unwrap();
+        let ps = render_script(&pg, &pr);
+        assert!(ps.contains("PGPASSWORD="), "{ps}");
+        assert!(!ps.contains("elif"), "postgres 不该有免密那一档：\n{ps}");
     }
 
     #[test]
@@ -1248,7 +1422,7 @@ mod tests {
         assert!(compose.contains("image: mysql:8.4"), "{compose}");
         assert!(compose.contains("- \"3306:3306\""), "{compose}");
         // 密码原样落盘（`$` 已按 compose 的规则转义），装完能连上才是目的。
-        assert!(compose.contains("MYSQL_ROOT_PASSWORD='ro0t$$pw'"), "{compose}");
+        assert!(compose.contains("MYSQL_ROOT_PASSWORD: 'ro0t$$pw'"), "{compose}");
         // **没有构建步骤**：这是 create_rendered 存在的全部理由。
         assert!(!compose.contains("build:"), "{compose}");
 
