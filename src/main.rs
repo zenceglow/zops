@@ -219,6 +219,7 @@ async fn async_main() {
             db.clone(),
             cfg.update_url.clone(),
             cfg.install_url.clone(),
+            cfg.port,
         )),
         automation: Arc::new(AutomationService::new(db.clone())),
         tokens: Arc::new(TokenService::new(db.clone())),

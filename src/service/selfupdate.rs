@@ -99,6 +99,10 @@ pub struct SelfUpdateService {
     manifest_url: String,
     install_url: String,
     current: String,
+    /// 面板自己监听的端口。重启脚本的健康检查要用：systemctl show 不一定取得到
+    /// （单元用 EnvironmentFile 而不是 Environment 时是空的），而**我们就是面板**，
+    /// 没有人比我们更清楚自己在哪个端口上。
+    port: u16,
     /// 正在升级。防止连点两下装两次 —— 两个下载写同一个临时文件会互相踩。
     ///
     /// 存的是**开始时间**而不是 bool：见 `STUCK_AFTER`。
@@ -106,12 +110,13 @@ pub struct SelfUpdateService {
 }
 
 impl SelfUpdateService {
-    pub fn new(db: Arc<Database>, manifest_url: String, install_url: String) -> Self {
+    pub fn new(db: Arc<Database>, manifest_url: String, install_url: String, port: u16) -> Self {
         Self {
             db,
             manifest_url,
             install_url,
             current: env!("CARGO_PKG_VERSION").to_string(),
+            port,
             applying: std::sync::Mutex::new(None),
         }
     }
@@ -153,6 +158,17 @@ impl SelfUpdateService {
             last_applied: self.db.get_config(LAST_APPLIED_KEY).ok().flatten(),
             pending_restart: self.pending_restart(),
         }
+    }
+
+    /// 只重启、不升级：新版本已经换到磁盘上（`pending_restart`），差的就这一下。
+    ///
+    /// 以前这种状态界面只能给一行 curl 让用户去 SSH —— 可重启这件事面板自己就会，
+    /// 何必把人支使去开终端。
+    pub fn restart_now(&self) -> Result<bool, AppError> {
+        let bin = self
+            .managed_bin()
+            .ok_or_else(|| AppError::bad_request("这个实例不是安装脚本部署的"))?;
+        Ok(schedule_restart(&bin, self.port))
     }
 
     /// 磁盘上那份程序已经是新版本、但**当前进程**还是旧的。
@@ -234,7 +250,7 @@ impl SelfUpdateService {
         std::fs::rename(&tmp, &bin)
             .map_err(|e| AppError::internal(format!("替换二进制失败：{e}")))?;
 
-        let restarting = schedule_restart(&bin);
+        let restarting = schedule_restart(&bin, self.port);
         Ok(ApplyOutcome {
             version: release.version.clone(),
             restarting,
@@ -514,13 +530,14 @@ fn probe_version(path: &Path) -> Result<String, AppError> {
 /// （2026-10-07 就是这么挂的：一个 `route("")` 让两台面板同时崩）。
 /// 所以重启交给一段小脚本：起来就完事；20 秒还没起来就把上一版 `.bak` 换回去再重启，
 /// 并把这件事写进 journal —— 坏版本最坏也只是"这次升级没生效"，不会把面板关在门外。
-fn restart_script(bin: &std::path::Path) -> String {
+fn restart_script(bin: &std::path::Path, port: u16) -> String {
     let bak = bin.with_extension("bak");
     let bin = bin.display();
     let bak = bak.display();
     format!(
         r#"BIN="{bin}"; BAK="{bak}"
 PORT="$(systemctl show {SERVICE} -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^OPS_PORT=//p' | head -1)"
+[ -n "$PORT" ] || PORT="{port}"
 systemctl restart {SERVICE}
 systemctl is-active --quiet {SERVICE} || true
 if [ -n "$PORT" ]; then
@@ -539,10 +556,10 @@ fi"#
     )
 }
 
-fn schedule_restart(bin: &std::path::Path) -> bool {
+fn schedule_restart(bin: &std::path::Path, port: u16) -> bool {
     let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
     let unit = format!("zops-selfupdate-{stamp}");
-    let script = restart_script(bin);
+    let script = restart_script(bin, port);
 
     // 首选：瞬时单元，和我们彻底解耦。
     let via_systemd_run = std::process::Command::new("systemd-run")

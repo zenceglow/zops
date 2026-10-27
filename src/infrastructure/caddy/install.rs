@@ -36,6 +36,11 @@ pub const CONFIG_DIR: &str = "/etc/caddy";
 pub const CADDYFILE: &str = "/etc/caddy/Caddyfile";
 const UNIT_PATH: &str = "/etc/systemd/system/caddy.service";
 
+/// 两条官方仓库安装路线，出错时原样给用户，让他能自己复制去跑。
+const REPO_HINT: &str = "可手动从发行版仓库装（Caddy 官方文档的方式）：\
+ Fedora/RHEL 系 `dnf copr enable -y @caddy/caddy && dnf install -y caddy`；\
+ Debian/Ubuntu 系见 caddyserver.com/docs/install 的 apt 源步骤。";
+
 /// 开机自启用的 systemd 单元。
 ///
 /// 字段照着 Caddy 官方打包的那份来：`Type=notify` 少了会让 systemd 以为进程没起完，
@@ -82,7 +87,20 @@ pub fn install_host() -> Result<String, String> {
         return Err("装宿主机网关需要 root（要写 /usr/local/bin 与 systemd 单元）".into());
     }
 
-    let tag = latest_tag()?;
+    // 优先走发行版包管理器（Caddy 官方文档给的方式）：Fedora/RHEL 走 COPR，
+    // Debian/Ubuntu 走 Cloudsmith apt 源。
+    //
+    // 为什么不是「一律下载 GitHub 发布包」：`github.com` 的资产走
+    // `objects.githubusercontent.com`，国内机器上常年几十 KB/s 甚至直接不通，
+    // 十几兆的 tar.gz 在 180 秒里拉不完 —— 用户看到的就是「下载超时，检查 GitHub
+    // 可达性」。而 COPR / apt 源走的是发行版与 CDN 的镜像网络，通常几十秒装完，
+    // 还顺带给了 GPG 校验、caddy 用户和 systemd 单元。GitHub 那条路留着兜底。
+    let repo_err = match install_via_repo() {
+        Ok(msg) => return Ok(msg),
+        Err(e) => e,
+    };
+
+    let tag = latest_tag(&repo_err)?;
     let version = tag.trim_start_matches('v').to_string();
     let arch = arch()?;
     let url = asset_url(&tag, arch);
@@ -134,7 +152,8 @@ pub fn install_host() -> Result<String, String> {
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(e) = fetched {
         let _ = std::fs::remove_file(&staging);
-        return Err(e);
+        // 两条路都交代清楚：GitHub 为什么慢、包管理器为什么也没成。
+        return Err(format!("{e}\n包管理器那条路也没走通：{repo_err}\n{REPO_HINT}"));
     }
 
     std::fs::rename(&staging, BIN_PATH).map_err(|e| format!("安装到 {BIN_PATH} 失败: {e}"))?;
@@ -173,8 +192,116 @@ pub fn install_host() -> Result<String, String> {
     for n in notes {
         msg.push_str(&format!("\n{n}。"));
     }
+    msg.push_str(&format!(
+        "\n（包管理器那条路没走通，用的是 GitHub 发布包：{repo_err}）"
+    ));
     msg.push_str("\n点「启动」即可让它接管 80/443。");
     Ok(msg)
+}
+
+/// 用发行版的包管理器装。成功就返回一句人话。
+///
+/// 两个源都来自 Caddy 官方安装文档：Fedora/RedHat/CentOS 是 `@caddy/caddy` 的
+/// COPR，Debian/Ubuntu/Raspbian 是 Cloudsmith 的 apt 源。包管理器装出来的
+/// 二进制在 `/usr/bin/caddy`（`bin::which_caddy` 认这个路径），配置目录同样是
+/// `/etc/caddy` —— 和面板其余部分用的是同一套约定，不用再自己拼单元。
+fn install_via_repo() -> Result<String, String> {
+    if which("dnf").is_some() {
+        return install_rpm();
+    }
+    if which("apt-get").is_some() {
+        return install_apt();
+    }
+    Err("这台机器既没有 dnf 也没有 apt-get".into())
+}
+
+fn install_rpm() -> Result<String, String> {
+    // COPR 插件不是每台机器都自带（Alinux / CentOS 系就常常没有），两种包名都试。
+    if let Err(first) = run(
+        "安装 copr 插件",
+        Command::new("dnf").args(["install", "-y", "dnf-command(copr)"]),
+    ) {
+        run(
+            "安装 copr 插件",
+            Command::new("dnf").args(["install", "-y", "dnf-plugins-core"]),
+        )
+        .map_err(|second| format!("{first}；{second}"))?;
+    }
+    run(
+        "添加 Caddy 仓库",
+        Command::new("dnf").args(["copr", "enable", "-y", "@caddy/caddy"]),
+    )?;
+    run("安装 caddy 包", Command::new("dnf").args(["install", "-y", "caddy"]))?;
+    finish_repo_install("dnf")
+}
+
+fn install_apt() -> Result<String, String> {
+    run(
+        "安装依赖包",
+        Command::new("apt-get").args([
+            "install",
+            "-y",
+            "debian-keyring",
+            "debian-archive-keyring",
+            "apt-transport-https",
+            "curl",
+            "gnupg",
+        ]),
+    )?;
+    run(
+        "写入 Caddy 源密钥",
+        Command::new("sh").args([
+            "-c",
+            "curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+             | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg",
+        ]),
+    )?;
+    run(
+        "写入 Caddy 源",
+        Command::new("sh").args([
+            "-c",
+            "curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+             > /etc/apt/sources.list.d/caddy-stable.list",
+        ]),
+    )?;
+    run("更新 apt 索引", Command::new("apt-get").arg("update"))?;
+    run("安装 caddy 包", Command::new("apt-get").args(["install", "-y", "caddy"]))?;
+    finish_repo_install("apt")
+}
+
+/// 包装完了，做收尾：确认二进制能跑、配置目录在、开机自启开着。
+fn finish_repo_install(via: &str) -> Result<String, String> {
+    let bin = super::bin::which_caddy()
+        .ok_or_else(|| format!("{via} 说装好了，但系统里找不到 caddy 可执行文件"))?;
+    let version = run("校验 caddy", Command::new(&bin).arg("version"))?;
+    if version.trim().is_empty() {
+        return Err(format!("{bin} 跑不起来（version 没有输出），拒绝启用"));
+    }
+
+    std::fs::create_dir_all(CONFIG_DIR).map_err(|e| format!("创建 {CONFIG_DIR} 失败: {e}"))?;
+    if !std::path::Path::new(CADDYFILE).exists() {
+        std::fs::write(CADDYFILE, EMPTY_CADDYFILE)
+            .map_err(|e| format!("写入 {CADDYFILE} 失败: {e}"))?;
+    }
+    run("systemctl enable caddy", Command::new("systemctl").args(["enable", "caddy"]))?;
+
+    Ok(format!(
+        "已用 {via} 从官方仓库装上 {version}（{bin}），并设为开机自启。\n点「启动」即可让它接管 80/443。"
+    ))
+}
+
+/// 某个命令在不在 PATH 里。
+fn which(name: &str) -> Option<String> {
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!("command -v {name}"))
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
 }
 
 /// 发布包的下载地址。
@@ -192,7 +319,7 @@ fn asset_url(tag: &str, arch: &str) -> String {
 ///
 /// 问 GitHub API 而不是写死版本号：写死的那个迟早会过期，而"装网关"是一年也用不了
 /// 一次的操作，犯不上为了省一次请求而留一个必然腐坏的常量。
-fn latest_tag() -> Result<String, String> {
+fn latest_tag(repo_err: &str) -> Result<String, String> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
@@ -207,9 +334,8 @@ fn latest_tag() -> Result<String, String> {
         .map_err(|e| format!("无法执行 curl: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "取 Caddy 最新版本失败（GitHub 不可达或被限流，{API_TIMEOUT:?} 内没有响应）。\
-             可手动下载发布包放到 {} 后重试，或给面板配好代理。",
-            BIN_PATH
+            "取 Caddy 最新版本失败（GitHub 不可达或被限流，{API_TIMEOUT:?} 内没有响应）；\
+             包管理器那条路也没走通（{repo_err}）。{REPO_HINT}"
         ));
     }
     let v: serde_json::Value =
@@ -266,7 +392,7 @@ fn run(what: &str, cmd: &mut Command) -> Result<String, String> {
             Ok(None) => {
                 let _ = child.kill();
                 return Err(format!(
-                    "{what} 超时（{}s 没跑完，已终止）—— 多半是网络不通，检查 GitHub 可达性",
+                    "{what} 超时（{}s 没跑完，已终止）—— 多半是网络不通或源太慢",
                     CMD_TIMEOUT.as_secs()
                 ));
             }
@@ -308,6 +434,13 @@ mod tests {
         assert_eq!(arch_for("aarch64\n").unwrap(), "arm64");
         assert_eq!(arch_for("arm64").unwrap(), "arm64");
         assert!(arch_for("mips").is_err());
+    }
+
+    #[test]
+    fn repo_hint_keeps_the_official_commands() {
+        // 这行提示是给国内机器用户的唯一出路（GitHub 拉不动时），命令写错等于没写。
+        assert!(REPO_HINT.contains("@caddy/caddy"));
+        assert!(REPO_HINT.contains("caddyserver.com/docs/install"));
     }
 
     #[test]

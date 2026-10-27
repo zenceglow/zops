@@ -151,7 +151,7 @@ impl CaddyProcess {
                     // 就是一句干巴巴的失败，不知道下一步能干什么。
                     AppError::internal(format!(
                         "{e}\n这台机器也没有 Docker：{DOCKER_INSTALL_HINT}；\
-                         装好后回来重试，宿主机那条路修好（root / curl / GitHub 可达）就不用走容器。"
+                         装好后回来重试，宿主机那条路修好（root / 可用软件源）就不用走容器。"
                     ))
                 }
             })

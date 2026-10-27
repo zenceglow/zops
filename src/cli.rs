@@ -242,7 +242,7 @@ fn update(args: &[&str]) -> i32 {
             return 1;
         }
     };
-    let svc = SelfUpdateService::new(db, cfg.update_url.clone(), cfg.install_url.clone());
+    let svc = SelfUpdateService::new(db, cfg.update_url.clone(), cfg.install_url.clone(), cfg.port);
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {

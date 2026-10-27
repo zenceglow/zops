@@ -126,6 +126,19 @@ async fn apply_release(
     }))))
 }
 
+/// 重启面板（不升级）：新版本已经在磁盘上、只差重启时，界面给的是这个按钮，
+/// 不再是一行要用户贴去 SSH 的 curl。
+async fn restart_self(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
+    require_perm(&user, OPS_SYSTEM_WRITE)?;
+    let restarting = state.selfupdate.restart_now()?;
+    Ok(Json(ApiResponse::ok(serde_json::json!({
+        "restarting": restarting,
+    }))))
+}
+
 async fn overview(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
@@ -359,6 +372,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/release", get(release))
         .route("/release/check", post(check_release))
         .route("/release/apply", post(apply_release))
+        .route("/release/restart", post(restart_self))
         .route("/ports", get(ports))
         .route("/overview", get(overview))
         .route("/updates", get(updates))

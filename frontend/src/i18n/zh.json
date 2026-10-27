@@ -1001,6 +1001,7 @@
     "downloading_short": "下载中",
     "restarting": "正在升级并重启面板 —— 慢线路上下载十几兆可能要几分钟，页面会在完成后自动刷新…",
     "restarting_short": "重启中",
+    "restart_now": "重启面板生效",
     "done": "已升级到 {{version}}，正在刷新页面…",
     "apply_failed": "升级没成功",
     "restart_slow": "面板重启得比预期慢，刷新一下看看；如果还起不来，在服务器上跑 systemctl restart zenceglow-ops。",

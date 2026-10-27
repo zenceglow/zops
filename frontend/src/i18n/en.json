@@ -1001,6 +1001,7 @@
     "downloading_short": "Downloading",
     "restarting": "Upgrading and restarting — on a slow link the ~16 MB download can take a few minutes; the page reloads when it is done…",
     "restarting_short": "Restarting",
+    "restart_now": "Restart to apply",
     "done": "Updated to {{version}}, reloading…",
     "apply_failed": "Update failed",
     "restart_slow": "The panel is taking longer than expected to come back. Refresh in a moment; if it stays down, run systemctl restart zenceglow-ops on the server.",

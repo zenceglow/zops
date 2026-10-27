@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Download, Loader2 } from 'lucide-react';
+import { Check, Copy, Download, Loader2, RotateCw } from 'lucide-react';
 import { Button } from './ui/button';
 import {
   Dialog,
@@ -32,6 +32,7 @@ export function UpdateNotice() {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState<'idle' | 'applying' | 'restarting'>('idle');
   const [done, setDone] = useState(false);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
 
   if (!show || !status?.latest) return null;
@@ -53,40 +54,98 @@ export function UpdateNotice() {
     }
   };
 
+  type WaitResult = 'done' | 'pending' | 'error' | 'slow';
+
+  /**
+   * 等新版本起来。每一拍都先问"新版本活了吗"，再问服务端"升级到哪一步了"：
+   *
+   *  - 还在下载（applying）→ 续命，绝不在下载中途宣判失败 —— 慢线路上下十几兆
+   *    超过十分钟很正常，以前就是在这里误报"升级失败"的；
+   *  - 新版本已就位只差重启（pending_restart）→ 交给界面上的重启按钮，不报错；
+   *  - 后台停了且记了 last_error → 这才是真失败，把原因亮出来。
+   */
+  const waitNew = async (): Promise<WaitResult> => {
+    let deadline = Date.now() + 600_000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const p = await get<{ version: string }>('/system/panel').catch(() => null);
+      if (p?.success && p.data?.version === latest) return 'done';
+      const s = await get<typeof status>('/system/release').catch(() => null);
+      if (s?.success && s.data) {
+        if (s.data.current === latest) return 'done';
+        if (s.data.applying) {
+          deadline = Date.now() + 600_000;
+          continue;
+        }
+        if (s.data.pending_restart) return 'pending';
+        if (s.data.last_error) return 'error';
+      }
+    }
+    return 'slow';
+  };
+
+  const finish = () => {
+    setDone(true);
+    setBusy('idle');
+    setTimeout(() => window.location.reload(), 1200);
+  };
+
   /** 升级：换完二进制服务会重启，所以先等它下去、再等它上来。 */
   const applyNow = async () => {
     setError('');
+    setPending(false);
     setBusy('applying');
     // 区分两种"没成"：
     //  - 服务端明确说不行（业务错误）→ 照原样给用户看，让他去处理；
-    //  - 请求本身没回来（十几兆的二进制在慢线路上要下好几分钟，浏览器/代理先超时）
-    //    → **不代表升级失败**，服务端还在下，下完会自己换掉并重启。
-    //    这时候该继续等，而不是弹一句假的"升级没成功"吓人。
-    // 服务端接了就返回（真正的下载在它自己的后台跑），所以这里不用等下载完。
-    const res = await post<{ started: boolean; latest: string | null }>(
-      '/system/release/apply',
-    ).catch(() => null as unknown as { success: boolean; message?: string });
+    //  - 请求本身没回来（网络被重置/代理掐断）→ **不代表升级失败**，服务端还在下，
+    //    下完会自己换掉并重启。这时候该继续等，而不是弹一句假的"升级没成功"吓人。
+    const res = await post<{ started: boolean }>('/system/release/apply').catch(
+      () => null as unknown as { success: boolean; message?: string },
+    );
     if (res && !res.success) {
-      setBusy('idle');
-      setError(res?.message || t('update.apply_failed'));
-      return;
+      // 服务器拒绝也先核实一遍：如果后台其实正在跑（比如"已经在升级了"），
+      // 那这不是失败，是重叠点击 —— 照样进入等待。
+      const s = await get<typeof status>('/system/release').catch(() => null);
+      if (!(s?.success && s.data && (s.data.applying || s.data.pending_restart))) {
+        setBusy('idle');
+        setError(res?.message || t('update.apply_failed'));
+        return;
+      }
     }
 
     setBusy('restarting');
     // 面板重启会有一两秒连不上，这段时间的失败是**预期**的，不当错误处理。
-    // 十分钟：正常几秒就好，但慢线路上光是下载就可能要好几分钟。
-    const deadline = Date.now() + 600_000;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const p = await get<{ version: string }>('/system/panel').catch(() => null);
-      if (p?.success && p.data?.version === latest) {
-        setDone(true);
-        setBusy('idle');
-        setTimeout(() => window.location.reload(), 1200);
-        return;
-      }
+    const result = await waitNew();
+    if (result === 'done') return finish();
+    if (result === 'pending') {
+      setPending(true);
+      setBusy('idle');
+      return;
+    }
+    if (result === 'error') {
+      const s = await get<typeof status>('/system/release').catch(() => null);
+      setBusy('idle');
+      setError(s?.data?.last_error || t('update.apply_failed'));
+      return;
     }
     // 等超时了：多半是二进制已经换了、服务却没起来。让用户知道该去哪儿看。
+    setBusy('idle');
+    setError(t('update.restart_slow'));
+  };
+
+  /** 只重启、不升级：新版本在磁盘上了，差的就这一下。 */
+  const restartNow = async () => {
+    setError('');
+    setBusy('restarting');
+    await post('/system/release/restart').catch(() => null);
+    // 不管接口怎么答（甚至连不上），重启指令多半已经送到了 —— 接着等它上来。
+    const result = await waitNew();
+    if (result === 'done') return finish();
+    if (result === 'pending') {
+      setBusy('idle');
+      setError(t('update.restart_slow'));
+      return;
+    }
     setBusy('idle');
     setError(t('update.restart_slow'));
   };
@@ -153,14 +212,13 @@ export function UpdateNotice() {
               </div>
             )}
 
-            {/* 新版本已经换到磁盘上了，只差重启 —— 这种时候再点"立即升级"没有意义，
-                该做的是重启面板。以前这种情况界面只会一直转圈。 */}
-            {!working && !error && status.pending_restart && (
+            {/* 新版本已经换到磁盘上了，只差重启 —— 给的是重启按钮，不是 curl 命令。
+                以前这种情况界面只会一直转圈，或者甩一行命令让用户去 SSH。 */}
+            {!working && !error && (pending || status.pending_restart) && (
               <div className="space-y-2">
                 <p className="text-sm text-amber-600 dark:text-amber-400">
                   {t('update.pending', { version: latest, current: status.current })}
                 </p>
-                {commandRow}
               </div>
             )}
 
@@ -186,7 +244,12 @@ export function UpdateNotice() {
               {t('update.later')}
             </Button>
           )}
-          {status.can_apply && !status.pending_restart ? (
+          {pending || status.pending_restart ? (
+            <Button disabled={working} onClick={() => void restartNow()}>
+              {working ? <Loader2 className="animate-spin" /> : <RotateCw />}
+              {working ? t('update.restarting_short') : t('update.restart_now')}
+            </Button>
+          ) : status.can_apply ? (
             <Button disabled={working || done} onClick={() => void applyNow()}>
               {working ? <Loader2 className="animate-spin" /> : <Download />}
               {busy === 'applying'
