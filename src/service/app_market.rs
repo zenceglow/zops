@@ -85,6 +85,11 @@ pub struct InstalledApp {
     pub container_id: Option<String>,
     pub last_run_at: Option<String>,
     pub last_exit_code: Option<i64>,
+    /// 上一次部署没成功（失败、或者根本没跑起来）。
+    ///
+    /// 这种目录是"装了一半的残留"：compose 和标记都在，容器却不存在。界面必须
+    /// 说清这一点 —— 否则用户看到「已安装」，既不敢重装、也不知道该点哪里。
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -255,7 +260,7 @@ impl AppMarketService {
             let Some(marker) = read_marker(&job.dir) else {
                 continue;
             };
-            out.entry(marker.app.clone()).or_insert_with(|| InstalledApp {
+            let entry = InstalledApp {
                 job_id: job.id.clone(),
                 name: job.name.clone(),
                 dir: job.dir.clone(),
@@ -265,7 +270,18 @@ impl AppMarketService {
                 container_id: job.container_id.clone(),
                 last_run_at: job.last_run_at.clone(),
                 last_exit_code: job.last_exit_code,
-            });
+                // running 不算失败：那是"正在装"。
+                failed: matches!(job.status.as_str(), "failed" | "draft"),
+            };
+            // 同一个应用装过多份时，优先展示**好着的那份**：否则先失败的一份会一直
+            // 挡在卡片上，明明 mysql-2 已经跑起来了，界面还写着「安装失败」。
+            let replace = match out.get(&marker.app) {
+                Some(prev) => prev.failed && !entry.failed,
+                None => true,
+            };
+            if replace {
+                out.insert(marker.app.clone(), entry);
+            }
         }
         Ok(out)
     }
@@ -388,15 +404,33 @@ impl AppMarketService {
             (MARKER_FILE, marker_body),
         ];
         let note = format!("应用市场安装：{} {}", spec.name, spec.version);
-        let job = self.jobs.create_rendered(
-            &r.name,
-            &note,
-            "manual",
-            actor,
-            actor_kind,
-            &files,
-            &script,
-        )?;
+        // 同名任务已经存在时：同一个应用就**复用**它（重装/重试），别的应用才拒。
+        // 判断依据看目录里的安装标记，而不是任务名 —— 名字是用户填的，标记是面板写的。
+        let job = match self.jobs.get_by_ref(&r.name) {
+            Ok(existing)
+                if read_marker(&existing.dir)
+                    .map(|m| m.app == spec.id)
+                    .unwrap_or(false) =>
+            {
+                self.jobs.rewrite(&existing.id, &files, &script, actor)?
+            }
+            Ok(existing) => {
+                return Err(AppError::bad_request(format!(
+                    "已经有一个叫 {} 的部署任务了（属于别的应用）：换个应用名，\
+                     或先到「应用与服务」里把它删掉",
+                    existing.name
+                )))
+            }
+            Err(_) => self.jobs.create_rendered(
+                &r.name,
+                &note,
+                "manual",
+                actor,
+                actor_kind,
+                &files,
+                &script,
+            )?,
+        };
         Ok((spec, r, job))
     }
 
@@ -425,12 +459,28 @@ impl AppMarketService {
             Err(_) => {}
         }
 
-        if self.jobs.get_by_ref(&r.name).is_ok() {
-            out.push(Check::block(
-                format!("已经有一个叫 {} 的部署任务了", r.name),
-                "部署任务名同时是目录名，重名时建任务会被直接拒掉".to_string(),
-                format!("换个应用名，或先到「应用与服务」里把 {} 删掉", r.name),
-            ));
+        if let Ok(existing) = self.jobs.get_by_ref(&r.name) {
+            // 同名任务有两种：**同一个应用的重装/重试**，和"名字被别人占了"。
+            //
+            // 前者必须放行 —— 一次装失败会在部署目录里留下 compose 和标记文件，
+            // 但容器根本没起来。如果这时还按"重名"把按钮挡住，用户既装不回来、
+            // 也删不干净，只能去 SSH 手动清目录，这正是最气人的那类死胡同。
+            let same_app = read_marker(&existing.dir)
+                .map(|m| m.app == spec.id)
+                .unwrap_or(false);
+            if same_app {
+                out.push(Check::warn(
+                    format!("会重装到 {}（复用同一个目录）", r.name),
+                    "上一次装这个应用留下了部署目录。这次会按新参数覆盖 compose 与脚本再跑一遍，数据目录（./data 等）不动".to_string(),
+                    "直接继续即可；想留一份旧的，就把上面的应用名改掉".to_string(),
+                ));
+            } else {
+                out.push(Check::block(
+                    format!("已经有一个叫 {} 的部署任务了", r.name),
+                    "部署任务名同时是目录名，重名时建任务会被直接拒掉".to_string(),
+                    format!("换个应用名，或先到「应用与服务」里把 {} 删掉", r.name),
+                ));
+            }
         }
 
         if net::compose_plugin_available() == Some(false) {
@@ -1268,22 +1318,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 同一个应用装第二份可以（换个名字），但名字撞了要挡住 —— 名字同时是目录名。
+    /// 同名有两种结局：**同一个应用**是重装（复用同一条任务），**别的应用**才挡。
+    ///
+    /// 分不清这两种，装失败一次就再也没法用同一个名字重来 —— 目录和标记都还在，
+    /// 任务名却被自己占着。
     #[test]
     fn a_second_instance_needs_a_different_name() {
         let (svc, root) = harness("dup");
         let o = with_env(opts("postgres"), "POSTGRES_PASSWORD", "pw");
-        svc.prepare(&o, "tester", "user").unwrap();
+        let (_, _, first) = svc.prepare(&o, "tester", "user").unwrap();
 
-        let again = svc.prepare(&o, "tester", "user").unwrap_err();
-        assert!(format!("{again:?}").contains("postgres"), "{again:?}");
+        // 同名同应用 = 重装：不报错，也不多建一条任务。
+        let (_, _, again) = svc.prepare(&o, "tester", "user").unwrap();
+        assert_eq!(again.id, first.id, "重装要复用同一条任务");
+        assert_eq!(svc.jobs.list().unwrap().len(), 1);
 
+        // 装第二份要换个名字 —— 名字同时是目录名。
         let mut other = with_env(opts("postgres"), "POSTGRES_PASSWORD", "pw2");
         other.name = "postgres-2".to_string();
         other.ports.insert("postgres".to_string(), 15432);
         let (_, r, job) = svc.prepare(&other, "tester", "user").unwrap();
         assert_eq!(job.name, "postgres-2");
         assert_eq!(r.ports[0].1, 15432);
+
+        // 名字被**别的应用**占了才该拒。
+        let mut clash = with_env(opts("redis"), "REDIS_PASSWORD", "pw");
+        clash.name = "postgres-2".to_string();
+        let err = svc.prepare(&clash, "tester", "user").unwrap_err();
+        assert!(format!("{err:?}").contains("postgres-2"), "{err:?}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1503,8 +1565,18 @@ mod tests {
     async fn 有阻塞项时一键部署会被拒() {
         let (svc, root) = harness("blocked");
         let o = with_env(opts("postgres"), "POSTGRES_PASSWORD", "pw");
-        // 先用同一个名字占掉任务名，制造一个必然失败的阻塞项。
-        svc.prepare(&o, "tester", "user").unwrap();
+        // 先占掉任务名，制造一个必然失败的阻塞项。这个任务要属于**别的**应用：
+        // 同名同应用是"重装"，本来就该放行（见下面那条重装的测试）。
+        let dir = svc.jobs.dir_of("postgres");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(MARKER_FILE),
+            format!(r#"{{"app":"redis","network":"{DEFAULT_NETWORK}","ports":{{}}}}"#),
+        )
+        .unwrap();
+        svc.jobs
+            .create_rendered("postgres", "占位", "manual", "tester", "user", &[], "echo hi")
+            .unwrap();
 
         let err = svc.install(&o, "tester", "user").await.unwrap_err();
         let msg = format!("{err:?}");
@@ -1514,6 +1586,33 @@ mod tests {
         // 关键：失败发生在建任务之前，没有留下半个任务。
         let jobs = svc.jobs.list().unwrap();
         assert_eq!(jobs.len(), 1, "只该有先前那一个任务");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 装失败之后必须能用同一个名字重来。
+    ///
+    /// 这是真机上最气人的一个死胡同：第一次装失败，部署目录里留下 compose 和标记
+    /// 文件，但容器根本没起来；再点一次就被「已经有一个叫 xxx 的部署任务了」挡住，
+    /// 而"删掉重来"又得先知道去哪删。同名同应用该当成重装，复用同一条任务、
+    /// 按新参数覆盖文件。
+    #[test]
+    fn 装失败之后能用同一个名字重装() {
+        let (svc, root) = harness("reinstall");
+        let mut o = with_env(opts("mysql"), "MYSQL_ROOT_PASSWORD", "pw");
+        o.name = "db".to_string();
+        let (_, _, first) = svc.prepare(&o, "tester", "user").unwrap();
+
+        let mut again = with_env(opts("mysql"), "MYSQL_ROOT_PASSWORD", "pw");
+        again.name = "db".to_string();
+        again.ports.insert("mysql".to_string(), 13306);
+        let (_, _, second) = svc.prepare(&again, "tester", "user").unwrap();
+
+        assert_eq!(second.id, first.id, "应该复用同一条任务，而不是建第二条");
+        assert_eq!(svc.jobs.list().unwrap().len(), 1, "目录里只该有一个部署任务");
+        // 复用还不够：换了端口就得按新参数重写 compose，否则装完连不上。
+        let compose =
+            std::fs::read_to_string(svc.jobs.dir_of("db").join("docker-compose.yml")).unwrap();
+        assert!(compose.contains("\"13306:3306\""), "重装要按新端口重写：{compose}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

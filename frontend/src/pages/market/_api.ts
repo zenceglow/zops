@@ -54,6 +54,8 @@ export type InstalledApp = {
   container_id: string | null;
   last_run_at: string | null;
   last_exit_code: number | null;
+  /** 上一次部署没成功 —— 目录在、容器不在，界面要说成「安装失败」而不是「已安装」。 */
+  failed: boolean;
 };
 
 export type MarketApp = {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Boxes, ExternalLink, PackageCheck } from 'lucide-react';
+import { AlertTriangle, Boxes, ExternalLink, PackageCheck } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
 import { Skeleton } from '../../components/ui/skeleton';
@@ -136,6 +136,8 @@ function AppCard({
 }) {
   const { t } = useTranslation();
   const installed = app.installed;
+  // 装失败留下的目录：显示成「安装失败」，别让人以为已经在跑。
+  const failed = installed?.failed ?? false;
 
   return (
     <div className="flex flex-col rounded-2xl border border-border/60 p-4">
@@ -145,15 +147,24 @@ function AppCard({
           <div className="flex items-center gap-2">
             <span className="text-base font-medium">{app.name}</span>
             <span className="text-xs text-muted-foreground">{app.version}</span>
-            {installed && (
-              <Badge
-                variant="outline"
-                className="ml-auto gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
-              >
-                <PackageCheck className="size-3" />
-                {t('market.installed')}
-              </Badge>
-            )}
+            {installed &&
+              (failed ? (
+                <Badge
+                  variant="outline"
+                  className="ml-auto gap-1 border-amber-500/40 text-amber-700 dark:text-amber-400"
+                >
+                  <AlertTriangle className="size-3" />
+                  {t('market.install_failed')}
+                </Badge>
+              ) : (
+                <Badge
+                  variant="outline"
+                  className="ml-auto gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
+                >
+                  <PackageCheck className="size-3" />
+                  {t('market.installed')}
+                </Badge>
+              ))}
           </div>
           <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">
             {app.image}
@@ -192,12 +203,19 @@ function AppCard({
           <div className="truncate" title={installed.dir}>
             <span className="font-mono">{installed.dir}</span>
           </div>
+          {failed && (
+            <div className="text-amber-700 dark:text-amber-400">{t('market.install_failed_hint')}</div>
+          )}
         </div>
       )}
 
       <div className="mt-4 flex items-center gap-2 pt-1">
         <Button size="sm" variant={installed ? 'outline' : 'default'} onClick={onDeploy}>
-          {installed ? t('market.redeploy') : t('market.deploy')}
+          {failed
+            ? t('market.retry_install')
+            : installed
+              ? t('market.redeploy')
+              : t('market.deploy')}
         </Button>
         {installed && (
           <Button size="sm" variant="ghost" asChild>

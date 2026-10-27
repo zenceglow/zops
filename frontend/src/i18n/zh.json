@@ -1284,6 +1284,9 @@
       "close": "关闭",
       "fixing": "正在创建…",
       "network_created": "已创建网络 {{name}}，正在重新检查"
-    }
+    },
+    "install_failed": "安装失败",
+    "retry_install": "重新安装",
+    "install_failed_hint": "上次没装起来，容器不存在。再点一次会复用这个目录重装。"
   }
 }

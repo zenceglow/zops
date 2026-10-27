@@ -93,9 +93,15 @@ export function InstallDialog({
     if (!open || !app) return;
     setTab('params');
     setPhase('form');
-    setName(app.default_name);
-    setNetwork('local');
-    setPorts(Object.fromEntries(app.ports.map((p) => [p.key, String(p.host_default)])));
+    // 装过就沿用**它自己**的名字和端口：重装要落在同一个目录里，换名字等于装第二份；
+    // 用默认端口更糟 —— 那个端口正被它自己的容器占着，预检会报"已被占用"。
+    setName(app.installed?.name || app.default_name);
+    setNetwork(app.installed?.network || 'local');
+    setPorts(
+      Object.fromEntries(
+        app.ports.map((p) => [p.key, String(app.installed?.ports?.[p.key] ?? p.host_default)]),
+      ),
+    );
     setEnvVars(Object.fromEntries(app.env.map((e) => [e.key, e.default])));
     setPlan(null);
     setPlanError(null);

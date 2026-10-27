@@ -1320,6 +1320,9 @@
       "close": "Close",
       "fixing": "Creating…",
       "network_created": "Network {{name}} created — re-checking"
-    }
+    },
+    "install_failed": "Install failed",
+    "retry_install": "Reinstall",
+    "install_failed_hint": "The last attempt never came up. Retrying reuses this directory."
   }
 }

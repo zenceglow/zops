@@ -278,6 +278,47 @@ impl DeployJobService {
         self.get(&id)
     }
 
+    /// 重装用：按最新参数把面板渲染的文件覆盖一遍，脚本也换成新的。
+    ///
+    /// 和 `persist()` 的"不覆盖已有文件"是**故意相反**的。那条规则防的是冲掉用户
+    /// 手写的 compose；走这里的只有应用市场重装同一个应用 —— 那些文件本来就是
+    /// 面板渲染的，用旧参数留着它们才是错（换了端口，compose 还是旧的，装完连不上）。
+    /// 数据目录一律不碰。
+    pub fn rewrite(
+        &self,
+        id: &str,
+        files: &[(&str, String)],
+        script: &str,
+        actor: &str,
+    ) -> Result<DeployJob, AppError> {
+        let job = self.get(id)?;
+        if job.status == STATUS_RUNNING {
+            return Err(AppError::bad_request("上一次部署还在跑，等它结束再重装"));
+        }
+        let dir = self.dir_of(&job.name);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::internal(format!("创建 {} 失败：{e}", dir.display())))?;
+        for (file, body) in files {
+            std::fs::write(dir.join(file), body)
+                .map_err(|e| AppError::internal(format!("写入 {file} 失败：{e}")))?;
+        }
+        self.db
+            .save_deploy_script(id, script)
+            .map_err(AppError::from)?;
+        for (file, body) in files {
+            self.db
+                .upsert_deploy_file(
+                    &uuid::Uuid::new_v4().to_string(),
+                    id,
+                    file,
+                    body.len() as i64,
+                    actor,
+                )
+                .map_err(AppError::from)?;
+        }
+        self.get(id)
+    }
+
     pub fn save_script(&self, id: &str, script: &str) -> Result<DeployJob, AppError> {
         if script.len() > MAX_SCRIPT {
             return Err(AppError::bad_request("部署脚本太长了"));
