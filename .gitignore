@@ -14,3 +14,6 @@
 
 # 连接器打包产物（`connectors/package.sh zip` 生成）
 /connectors/dist/
+
+# deploy.sh 里 npx 会优先用本地的 wrangler（本地版本固定，避免 latest 依赖解析坏掉）
+/node_modules
