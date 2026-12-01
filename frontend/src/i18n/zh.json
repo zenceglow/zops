@@ -896,6 +896,11 @@
     "ipreq_denied": "已拒绝 {{ip}}",
     "ipreq_hits": "请求 {{hits}} 次",
     "ipreq_failed": "操作失败",
+    "ipreq_allow_all": "全部允许",
+    "ipreq_deny_all": "全部拒绝",
+    "ipreq_allow_all_confirm": "把这 {{n}} 个 IP 一起加进各自连接的白名单？加进去之后它们就能用这些连接调 MCP 了。",
+    "ipreq_all_allowed": "已允许 {{n}} 个 IP",
+    "ipreq_all_denied": "已拒绝 {{n}} 个 IP",
     "ip_whitelist_tip": "通过访问申请放行的 IP，点 × 撤销",
     "ip_unlist": "撤销这个 IP",
     "ip_unlisted": "已撤销 {{ip}}"

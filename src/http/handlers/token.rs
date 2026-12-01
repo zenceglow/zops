@@ -61,6 +61,13 @@ pub struct Id64Body {
     id: i64,
 }
 
+/// 批量审批。前端把当前屏幕上的申请 id 一起传上来。
+#[derive(Deserialize)]
+pub struct BulkDecideBody {
+    ids: Vec<i64>,
+    allow: bool,
+}
+
 #[derive(Deserialize)]
 pub struct RemoveWhitelistBody {
     token_id: String,
@@ -110,6 +117,21 @@ async fn deny_ip_request(
     require_perm(&user, OPS_AGENT_MANAGE)?;
     state.tokens.deny_ip_request(body.id)?;
     Ok(Json(ApiResponse::<()>::ok_empty()))
+}
+
+/// 一键允许 / 一键拒绝。陌生 IP 一次能挂十几条，逐条点太费劲。
+async fn bulk_decide_ip_requests(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<BulkDecideBody>,
+) -> Result<Json<ApiResponse<usize>>, AppError> {
+    require_perm(&user, OPS_AGENT_MANAGE)?;
+    if body.ids.is_empty() {
+        return Err(AppError::bad_request("没有可处理的申请"));
+    }
+    Ok(Json(ApiResponse::ok(
+        state.tokens.decide_ip_requests(&body.ids, body.allow)?,
+    )))
 }
 
 async fn list(
@@ -179,6 +201,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/iprequest/list", get(list_ip_requests))
         .route("/iprequest/allow", post(allow_ip_request))
         .route("/iprequest/deny", post(deny_ip_request))
+        .route("/iprequest/bulk", post(bulk_decide_ip_requests))
         .route("/whitelist", delete(remove_whitelist))
         .route("/whoami", get(whoami_ip))
         .route("/", delete(revoke))

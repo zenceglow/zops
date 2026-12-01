@@ -93,12 +93,9 @@ impl Watcher {
                         })
                         .unwrap_or_default();
 
-                    let title = format!(
-                        "{} 压力告警：{} {:.0}%",
-                        crate::service::notify::hostname(),
-                        which,
-                        worst
-                    );
+                    // 标题只说发生了什么；「这是哪台机器」由发送层统一加在首行
+                    // （面板标题 + IP）。阿里云的主机名是实例 ID，写进标题没人认得出来。
+                    let title = format!("压力告警：{} {:.0}%", which, worst);
                     let text = pressure_text(&overview, which, &procs, &conts, show_rank);
                     let (sent, ok) = self.notify.broadcast("pressure", &title, &text).await;
                     // 只有真发出去才开始冷却：渠道配错了就一声不吭，比重复提醒更糟。
@@ -123,10 +120,7 @@ impl Watcher {
                     gone.sort();
                     for name in gone {
                         let title = format!("容器掉线：{name}");
-                        let text = format!(
-                            "{} 上的 {name} 不在运行了。先看它的日志再决定要不要重启。",
-                            crate::service::notify::hostname()
-                        );
+                        let text = format!("{name} 不在运行了。先看它的日志再决定要不要重启。");
                         self.notify.broadcast("container", &title, &text).await;
                     }
                 }

@@ -147,6 +147,14 @@ impl TokenService {
         Ok(())
     }
 
+    /// 批量审批。返回真正处理掉的条数 —— 列表刷新过、有申请已经被别处处理掉时，
+    /// 数字会比传进来的 ids 少，那不是错误。
+    pub fn decide_ip_requests(&self, ids: &[i64], allow: bool) -> Result<usize, AppError> {
+        self.db
+            .decide_token_ip_requests(ids, allow)
+            .map_err(AppError::from)
+    }
+
     /// 这个 (令牌, IP) 是否在白名单里。
     pub fn ip_whitelisted(&self, token_id: &str, ip: &str) -> bool {
         self.db.token_ip_whitelisted(token_id, ip).unwrap_or(false)
@@ -316,5 +324,50 @@ mod tests {
         assert_eq!(done.ip, "9.9.9.9");
         assert!(svc.ip_whitelisted(&created.id, "9.9.9.9"));
         assert!(svc.list_ip_requests(50).unwrap().is_empty());
+    }
+
+    /// 一键审批把一屏申请一次处理干净；删掉令牌时它挂的申请与白名单不能留下来。
+    #[test]
+    fn 批量审批与删除令牌清场() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).unwrap());
+        let svc = TokenService::new(db.clone());
+        let a = svc.create("桌面", "read", true, "1.2.3.4").unwrap().info;
+        let b = svc.create("笔记本", "read", true, "1.2.3.4").unwrap().info;
+
+        svc.record_ip_request(&a.id, "9.9.9.9");
+        svc.record_ip_request(&a.id, "8.8.8.8");
+        svc.record_ip_request(&b.id, "7.7.7.7");
+        let ids: Vec<i64> = svc
+            .list_ip_requests(50)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids.len(), 3);
+
+        // 一键允许：三条各进自己令牌的白名单，列表清空。
+        assert_eq!(svc.decide_ip_requests(&ids, true).unwrap(), 3);
+        assert!(svc.list_ip_requests(50).unwrap().is_empty());
+        assert!(svc.ip_whitelisted(&a.id, "9.9.9.9"));
+        assert!(svc.ip_whitelisted(&a.id, "8.8.8.8"));
+        assert!(svc.ip_whitelisted(&b.id, "7.7.7.7"));
+
+        // 还有一条没审的申请时删掉令牌：申请和白名单都要跟着走。
+        svc.record_ip_request(&a.id, "6.6.6.6");
+        svc.revoke(&a.id).unwrap();
+        let left = svc.list_ip_requests(50).unwrap();
+        assert!(
+            left.iter().all(|r| r.token_id != a.id),
+            "删掉的令牌不该还有待审申请"
+        );
+        assert!(
+            db.list_token_whitelist()
+                .unwrap()
+                .iter()
+                .all(|(tid, _)| tid != &a.id),
+            "删掉的令牌不该还有白名单"
+        );
+        // 别的令牌不受影响。
+        assert!(svc.ip_whitelisted(&b.id, "7.7.7.7"));
     }
 }

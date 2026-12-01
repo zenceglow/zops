@@ -896,6 +896,11 @@
     "ipreq_denied": "Denied {{ip}}",
     "ipreq_hits": "{{hits}} requests",
     "ipreq_failed": "Action failed",
+    "ipreq_allow_all": "Allow all",
+    "ipreq_deny_all": "Deny all",
+    "ipreq_allow_all_confirm": "Add all {{n}} IPs to their connections' whitelists? They will be able to call MCP with those connections.",
+    "ipreq_all_allowed": "Allowed {{n}} IPs",
+    "ipreq_all_denied": "Denied {{n}} IPs",
     "ip_whitelist_tip": "IP allowed via an access request — click × to revoke",
     "ip_unlist": "Revoke this IP",
     "ip_unlisted": "Revoked {{ip}}"

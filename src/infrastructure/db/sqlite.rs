@@ -1307,7 +1307,20 @@ impl Database {
 
     pub fn revoke_api_token(&self, id: &str) -> Result<bool> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
-        let n = conn.execute("DELETE FROM api_tokens WHERE id = ?1", params![id])?;
+        // 表上写了 ON DELETE CASCADE，但**不能只指望它**：老库、外键开关没落到
+        // 这个连接上时，级联是不生效的 —— 删掉令牌后待审申请会一直挂着一个空名字
+        // 留在「访问申请」里，用户以为删不干净。子表先删，父表最后删。
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM token_ip_whitelist WHERE token_id = ?1",
+            params![id],
+        )?;
+        tx.execute(
+            "DELETE FROM token_ip_requests WHERE token_id = ?1",
+            params![id],
+        )?;
+        let n = tx.execute("DELETE FROM api_tokens WHERE id = ?1", params![id])?;
+        tx.commit()?;
         Ok(n > 0)
     }
 
@@ -1364,12 +1377,13 @@ impl Database {
         Ok(())
     }
 
-    /// 待审申请，最新的排前面。令牌可能已被删（外键级联会带着删，这里 JOIN 只是保险）。
+    /// 待审申请，最新的排前面。只列还活着的令牌：令牌删了，它的申请就没有
+    /// 「允许给谁」可言了，露出来只会让人以为删不干净。
     pub fn list_token_ip_requests(&self, limit: i64) -> Result<Vec<TokenIpRequestRow>> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         let mut stmt = conn.prepare(
-            "SELECT r.id, r.token_id, COALESCE(t.name, r.token_id), r.ip, r.hits, r.first_seen, r.last_seen
-             FROM token_ip_requests r LEFT JOIN api_tokens t ON t.id = r.token_id
+            "SELECT r.id, r.token_id, t.name, r.ip, r.hits, r.first_seen, r.last_seen
+             FROM token_ip_requests r JOIN api_tokens t ON t.id = r.token_id
              ORDER BY r.last_seen DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit.clamp(1, 200)], |row| {
@@ -1424,6 +1438,31 @@ impl Database {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         let n = conn.execute("DELETE FROM token_ip_requests WHERE id = ?1", params![id])?;
         Ok(n > 0)
+    }
+
+    /// 批量审批。允许 = 逐条进白名单再出队，拒绝 = 直接出队。
+    ///
+    /// 陌生 IP 一次能挂十几条（agent 重连、换网络），逐条点太费劲。一个事务做完：
+    /// 中途失败留一半处理一半，列表看着像没生效。
+    pub fn decide_token_ip_requests(&self, ids: &[i64], allow: bool) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let tx = conn.unchecked_transaction()?;
+        let mut done = 0usize;
+        for id in ids {
+            if allow {
+                tx.execute(
+                    "INSERT OR IGNORE INTO token_ip_whitelist(token_id, ip)
+                     SELECT token_id, ip FROM token_ip_requests WHERE id = ?1",
+                    params![id],
+                )?;
+            }
+            done += tx.execute("DELETE FROM token_ip_requests WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(done)
     }
 
     /// 令牌的白名单：token_id → IP 列表。卡片上要展示「当前授权了哪些 IP」。

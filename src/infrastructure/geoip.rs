@@ -123,6 +123,22 @@ pub async fn lookup_self() -> Option<Geo> {
     parse_one(&out)
 }
 
+/// 这台机器自己的**出口 IP**。
+///
+/// 告警消息里要能看出"是哪台服务器"，主机名在阿里云上是 `iZbp…` 这样的实例 ID，
+/// 人眼认不出来；IP 能。不带参数问 ip-api 就是问调用方自己的地址。
+pub async fn self_ip() -> Option<String> {
+    if !enabled() {
+        return None;
+    }
+    let out = get(SELF_ENDPOINT).await.ok()?;
+    let row: Row = serde_json::from_str(&out).ok()?;
+    if row.status != "success" || row.query.is_empty() {
+        return None;
+    }
+    Some(row.query)
+}
+
 async fn query(ips: &[String]) -> Result<HashMap<String, Geo>, String> {
     let body = serde_json::to_vec(ips).map_err(|e| e.to_string())?;
     let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();

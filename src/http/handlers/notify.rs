@@ -84,7 +84,7 @@ async fn test(
     let channel = state.notify.channel(&body.id)?;
     let delivery = state
         .notify
-        .send_to(&channel, "test", "ZOPS 测试消息", "这条是面板发出来的测试消息，收到就说明配好了。")
+        .send_to(&channel, "test", "测试消息", "这条是面板发出来的测试消息，收到就说明配好了。")
         .await?;
     if !delivery.ok {
         // status 0 = 请求根本没发出去（DNS、连不上、超时、证书）。这时候说

@@ -3,7 +3,9 @@
 //! 面板上发生的事（部署完成、容器挂了、磁盘告急）要能主动推给人，而不是等人来
 //! 打开面板。这一层管三件事：渠道的增删改查、按事件筛选该发给谁、把结果记下来。
 
-use std::sync::Arc;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -11,6 +13,13 @@ use uuid::Uuid;
 use crate::infrastructure::db::{Database, NotifyChannelRow, NotifyLogRow};
 use crate::infrastructure::notify::{self, Kind, Message};
 use crate::shared::AppError;
+
+/// 出口 IP 缓存多久。IP 不会天天变，但也不能永远缓存 —— 换机器、换弹性 IP 之后
+/// 告警会一直指着旧地址。
+const IP_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// 进程内的出口 IP 缓存。查一次要出一个 HTTP 请求（或一次 DNS），不能每条消息都问。
+static IP_CACHE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
 /// 内置事件。用字符串而不是枚举，是为了以后加事件不用改库里的数据。
 pub const EVENTS: &[(&str, &str)] = &[
@@ -162,7 +171,7 @@ impl NotifyService {
         let Some(kind) = Kind::parse(&channel.kind) else {
             return Err(AppError::bad_request("渠道类型不对"));
         };
-        let host = hostname();
+        let host = self.panel_label().await;
         let delivery = notify::send(
             kind,
             &channel.url,
@@ -220,6 +229,27 @@ impl NotifyService {
             .find(|c| c.id == id)
             .ok_or_else(|| AppError::not_found("没有这个渠道"))
     }
+
+    /// 消息头里的「这是哪台机器」：面板设置里的标题 + 这台机器的 IP。
+    ///
+    /// 只用主机名是不够的 —— 阿里云的主机名是 `iZbp1476…` 这样的实例 ID，
+    /// 群里收到告警的人第一眼认不出是哪台；面板标题是用户自己起的名字，IP 能定位。
+    pub async fn panel_label(&self) -> String {
+        let name = self
+            .db
+            .get_config("panel_title")
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(hostname);
+        let ip = outbound_ip(&self.db).await;
+        if ip.is_empty() {
+            name
+        } else {
+            format!("{name} · {ip}")
+        }
+    }
 }
 
 fn subscribes(c: &NotifyChannelRow, event: &str) -> bool {
@@ -236,6 +266,62 @@ pub(crate) fn hostname() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "ZOPS".to_string())
+}
+
+/// 这台机器对外的 IP。带缓存，拿不到就返回空串（消息里少一段，不影响发送）。
+async fn outbound_ip(db: &Database) -> String {
+    if let Ok(g) = IP_CACHE.lock() {
+        if let Some((ip, at)) = g.as_ref() {
+            if at.elapsed() < IP_TTL {
+                return ip.clone();
+            }
+        }
+    }
+    let ip = detect_ip(db).await;
+    if let Ok(mut g) = IP_CACHE.lock() {
+        *g = Some((ip.clone(), Instant::now()));
+    }
+    ip
+}
+
+/// 依次试三种来源：
+///
+/// 1. 面板里配了域名 —— 域名解析出来的地址就是这台机器对外的地址，不依赖外网；
+/// 2. 问一句出口 IP 的服务（ip-api 不带参数就是问"我在哪"）；
+/// 3. 退回本机网卡地址 —— 内网 IP 也能区分是哪台，总比什么都没有强。
+async fn detect_ip(db: &Database) -> String {
+    let domain = db
+        .get_config("panel_domain")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let host = domain.split(':').next().unwrap_or("").trim();
+    if !host.is_empty() {
+        if let Ok(addrs) = tokio::net::lookup_host((host, 0)).await {
+            for addr in addrs {
+                if let IpAddr::V4(v4) = addr.ip() {
+                    if !v4.is_loopback() && !v4.is_private() {
+                        return v4.to_string();
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ip) = crate::infrastructure::geoip::self_ip().await {
+        return ip;
+    }
+    local_ipv4().unwrap_or_default()
+}
+
+/// 本机网卡的第一个可用 IPv4。UDP 的 connect 不真发包，只让内核挑一张网卡。
+fn local_ipv4() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("223.5.5.5:80").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    if ip.is_loopback() || ip.is_unspecified() {
+        return None;
+    }
+    Some(ip.to_string())
 }
 
 impl From<NotifyChannelRow> for Channel {

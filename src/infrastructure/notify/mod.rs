@@ -70,9 +70,16 @@ pub async fn send(kind: Kind, url: &str, secret: &str, msg: &Message<'_>) -> Del
         Kind::Feishu => feishu_body(msg),
         Kind::DingTalk => dingtalk_body(msg),
         Kind::WeCom => wecom_body(msg),
-        Kind::Slack => json!({ "text": format!("*{}*\n{}", msg.title, msg.text) }),
-        Kind::Discord => json!({ "content": format!("**{}**\n{}", msg.title, msg.text) }),
-        Kind::Telegram => json!({ "chat_id": chat_id(url), "text": format!("{}\n{}", msg.title, msg.text) }),
+        Kind::Slack => {
+            json!({ "text": format!("{}\n*{}*\n{}", msg.host, msg.title, msg.text) })
+        }
+        Kind::Discord => {
+            json!({ "content": format!("**{}**\n{}\n{}", msg.host, msg.title, msg.text) })
+        }
+        Kind::Telegram => json!({
+            "chat_id": chat_id(url),
+            "text": format!("{}\n{}\n{}", msg.host, msg.title, msg.text),
+        }),
         Kind::Generic => json!({
             "event": msg.event,
             "title": msg.title,
@@ -84,24 +91,26 @@ pub async fn send(kind: Kind, url: &str, secret: &str, msg: &Message<'_>) -> Del
 }
 
 /// 飞书：`msg_type=text` 最省事，也最不容易因为卡片 schema 改动而失效。
+///
+/// 第一行固定是「面板名 · IP」：群里同时接了几台机器时，只看标题认不出是谁发的。
 fn feishu_body(msg: &Message<'_>) -> Value {
     json!({
         "msg_type": "text",
-        "content": { "text": format!("{}\n\n{}", msg.title, msg.text) }
+        "content": { "text": format!("{}\n{}\n\n{}", msg.host, msg.title, msg.text) }
     })
 }
 
 fn dingtalk_body(msg: &Message<'_>) -> Value {
     json!({
         "msgtype": "text",
-        "text": { "content": format!("{}\n\n{}", msg.title, msg.text) }
+        "text": { "content": format!("{}\n{}\n\n{}", msg.host, msg.title, msg.text) }
     })
 }
 
 fn wecom_body(msg: &Message<'_>) -> Value {
     json!({
         "msgtype": "text",
-        "text": { "content": format!("{}\n\n{}", msg.title, msg.text) }
+        "text": { "content": format!("{}\n{}\n\n{}", msg.host, msg.title, msg.text) }
     })
 }
 

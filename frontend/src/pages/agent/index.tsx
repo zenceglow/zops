@@ -43,6 +43,7 @@ import useMcpConnections from '../../stores/mcp-connections.store';
 import { CapabilityGrid, type AgentTool } from './_components/capability-grid';
 import {
   allowIpRequest,
+  bulkDecideIpRequests,
   createToken,
   denyIpRequest,
   getAgentOps,
@@ -208,7 +209,8 @@ export default function McpPage() {
       remember(res.data.id, res.data.token);
       setFresh(res.data);
       setViewing(null);
-      await refresh();
+      // 重建是先删旧令牌再建新的，旧令牌的申请也跟着服务端删了。
+      await Promise.all([refresh(), refreshReqs()]);
     } catch (e) {
       toast.error(String((e as Error).message));
     }
@@ -221,7 +223,8 @@ export default function McpPage() {
       if (!res.success) throw new Error(res.message || t('mcp.disconnect'));
       forget(conn.id);
       setViewing(null);
-      await refresh();
+      // 连接没了，它的待审申请也不该留在页面上 —— 服务端一并删了，这里跟着刷。
+      await Promise.all([refresh(), refreshReqs()]);
       toast.success(t('mcp.disconnected'));
     } catch (e) {
       toast.error(String((e as Error).message));
@@ -254,6 +257,27 @@ export default function McpPage() {
       if (!res.success) throw new Error(res.message || t('mcp.ipreq_failed'));
       await Promise.all([refreshReqs(), refresh()]);
       toast.success(t(allow ? 'mcp.ipreq_allowed' : 'mcp.ipreq_denied', { ip: r.ip }));
+    } catch (e) {
+      toast.error(String((e as Error).message));
+    }
+  };
+
+  /** 一键审批：陌生 IP 一次能挂十几条，逐条点太费劲。 */
+  const decideAll = async (allow: boolean) => {
+    const ids = ipReqs.map((r) => r.id);
+    if (ids.length === 0) return;
+    // 全部放行等于把这些 IP 一起写进白名单，问一句；拒绝是可恢复的（客户端再来
+    // 会重新申请），不必拦。
+    if (allow && !window.confirm(t('mcp.ipreq_allow_all_confirm', { n: ids.length }))) return;
+    try {
+      const res = await bulkDecideIpRequests(ids, allow);
+      if (!res.success) throw new Error(res.message || t('mcp.ipreq_failed'));
+      await Promise.all([refreshReqs(), refresh()]);
+      toast.success(
+        t(allow ? 'mcp.ipreq_all_allowed' : 'mcp.ipreq_all_denied', {
+          n: res.data ?? ids.length,
+        }),
+      );
     } catch (e) {
       toast.error(String((e as Error).message));
     }
@@ -497,12 +521,27 @@ export default function McpPage() {
       {/* ③ 访问申请：陌生 IP 来调 MCP，等一个允许 / 拒绝。没有就不占地方。 */}
       {ipReqs.length > 0 && (
         <div className="rounded-2xl bg-card px-4 py-3 ring-1 ring-amber-500/50">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Globe className="size-4 text-amber-600" />
             <p className="text-sm font-medium">{t('mcp.ipreq_title')}</p>
             <Badge variant="default" className="h-4 px-1 text-[10px]">
               {ipReqs.length}
             </Badge>
+            {/* 一屏十几条时逐条点太折磨，给两个总开关。 */}
+            <span className="ml-auto flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => void decideAll(true)}>
+                <Check />
+                {t('mcp.ipreq_allow_all')}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-destructive"
+                onClick={() => void decideAll(false)}
+              >
+                {t('mcp.ipreq_deny_all')}
+              </Button>
+            </span>
           </div>
           <p className="mt-1 text-[11px] text-muted-foreground">{t('mcp.ipreq_desc')}</p>
           <ul className="mt-3 divide-y divide-border/60 border-t border-border/60">

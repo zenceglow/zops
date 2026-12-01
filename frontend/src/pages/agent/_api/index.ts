@@ -72,6 +72,11 @@ export function denyIpRequest(id: number) {
   return post<void>('/token/iprequest/deny', { id });
 }
 
+/** 一键处理：把当前屏幕上的申请一次批完，返回真正处理掉的条数。 */
+export function bulkDecideIpRequests(ids: number[], allow: boolean) {
+  return post<number>('/token/iprequest/bulk', { ids, allow });
+}
+
 /** 撤销白名单里的一个 IP。 */
 export function removeWhitelistIp(tokenId: string, ip: string) {
   return del<void>('/token/whitelist', { token_id: tokenId, ip });
