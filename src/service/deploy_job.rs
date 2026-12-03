@@ -669,7 +669,11 @@ fn deploy_script(name: &str, frontend: bool, port: u16) -> String {
         )
     };
     format!(
-        "{head}{unpack}docker build -t {name} .\ndocker compose up -d --build\n{smoke}"
+        // 只 `compose up -d --build`：把目录里**已经传上来的产物**打进镜像层。
+        // 这里刻意不写 `docker build`，更不许出现任何 `cargo build` / `go build` /
+        // `npm run build` —— 编译必须在本地或 CI 做，生产机上编一次 Rust 能把负载
+        // 顶到告警线（见 references/deploy.md 铁律 2）。
+        "{head}{unpack}docker compose up -d --build\n{smoke}"
     )
 }
 
@@ -996,6 +1000,17 @@ mod tests {
         assert!(compose.contains("max-size"), "要日志轮转");
         assert!(compose.contains("\"8123:8123\""), "后端发布宿主端口");
         assert!(job.script.contains("docker compose up -d --build"), "脚本落库");
+        // 骨架里不能带构建命令：服务器只收产物（deploy.md 铁律 2）。
+        assert!(
+            !job.script.contains("docker build"),
+            "脚本不该自带 docker build：\n{}",
+            job.script
+        );
+        assert!(
+            !job.script.contains("cargo build") && !job.script.contains("npm run build"),
+            "脚本不该自带编译命令：\n{}",
+            job.script
+        );
 
         // 前端不发布宿主端口，产物落 ./dist
         let fe = svc
