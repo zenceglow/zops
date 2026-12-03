@@ -93,7 +93,9 @@ export default function MonitorPage() {
         <div className="min-w-0">
           <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
             {t(greetingKey(new Date().getHours()))}
-            {user?.username ? `${t('home.name_sep')}${user.username}` : ''}
+            {user?.displayName || user?.username
+              ? `${t('home.name_sep')}${user.displayName || user.username}`
+              : ''}
           </h1>
           <p className="mt-4 text-base text-muted-foreground">
             {t(`home.status_${status}`)}

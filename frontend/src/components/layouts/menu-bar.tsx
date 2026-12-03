@@ -94,7 +94,9 @@ export function MenuBar() {
       <div className="ml-auto flex items-center gap-3 text-muted-foreground">
         <TaskIndicator />
         <span className="tabular-nums">{time}</span>
-        {user?.username && <span className="max-w-32 truncate">{user.username}</span>}
+        {(user?.displayName || user?.username) && (
+          <span className="max-w-32 truncate">{user.displayName || user.username}</span>
+        )}
       </div>
     </div>
   );

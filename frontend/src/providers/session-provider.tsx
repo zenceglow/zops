@@ -20,6 +20,7 @@ export function SessionSync() {
         setUser({
           id: res.data.id,
           username: res.data.username,
+          displayName: res.data.display_name,
           role: res.data.role,
           permissions: res.data.permissions,
         });

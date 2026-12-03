@@ -3,6 +3,7 @@ import { get } from '../../../lib/api';
 export type Me = {
   id: number;
   username: string;
+  display_name: string;
   role: string;
   permissions: string[];
   created_at: string;

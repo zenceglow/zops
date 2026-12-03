@@ -66,12 +66,18 @@ export default function ProfilePage() {
             <>
               <div className="flex items-center gap-4">
                 <span className="flex size-14 shrink-0 items-center justify-center rounded-2xl bg-foreground text-xl font-semibold text-background">
-                  {(me?.username ?? user?.username ?? '?').slice(0, 1).toUpperCase()}
+                  {(me?.display_name || me?.username || user?.displayName || user?.username || '?')
+                    .slice(0, 1)
+                    .toUpperCase()}
                 </span>
                 <div className="min-w-0">
                   <p className="truncate text-lg font-medium">
-                    {me?.username ?? user?.username ?? '—'}
+                    {me?.display_name || me?.username || user?.displayName || user?.username || '—'}
                   </p>
+                  {/* 有姓名时把账号放在副行：登录用的还是它，别让人以为账号被改了。 */}
+                  {me?.display_name && (
+                    <p className="truncate text-xs text-muted-foreground">{me.username}</p>
+                  )}
                   <p className="mt-0.5 flex items-center gap-2 text-sm text-muted-foreground">
                     <ShieldCheck className="size-3.5" />
                     {role}

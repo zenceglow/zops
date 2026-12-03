@@ -3,6 +3,7 @@ import { get, post } from '../../../lib/api';
 export type LoginData = {
   access_token: string;
   username: string;
+  display_name: string;
   role: string;
   permissions: string[];
 };
@@ -10,6 +11,7 @@ export type LoginData = {
 export type MeData = {
   id: number;
   username: string;
+  display_name: string;
   role: string;
   permissions: string[];
 };

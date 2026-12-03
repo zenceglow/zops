@@ -3,6 +3,8 @@ import { del, get, post, put } from '../../../lib/api';
 export type MemberInfo = {
   id: number;
   username: string;
+  /** 姓名。空串 = 没填，界面上退回显示账号。 */
+  display_name: string;
   role: string;
   created_at: string;
   permissions: string[];
@@ -19,6 +21,7 @@ export function listMembers() {
 
 export function createMember(body: {
   username: string;
+  display_name?: string;
   password: string;
   permissions: string[];
 }) {
@@ -28,6 +31,7 @@ export function createMember(body: {
 export function updateMember(body: {
   id: number;
   password?: string;
+  display_name?: string;
   permissions?: string[];
 }) {
   return put<MemberInfo>('/member', body);

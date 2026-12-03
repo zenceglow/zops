@@ -31,11 +31,13 @@ impl MemberService {
     pub fn create(
         &self,
         username: &str,
+        display_name: &str,
         password: &str,
         role: Option<&str>,
         permissions: &[String],
     ) -> Result<MemberInfo, AppError> {
         validate_admin_credentials(username, password)?;
+        let display_name = check_display_name(display_name)?;
         let role = role.unwrap_or(ROLE_MEMBER);
         if !is_valid_role(role) {
             return Err(AppError::bad_request("无效角色"));
@@ -56,7 +58,7 @@ impl MemberService {
 
         let id = self
             .db
-            .create_member(username.trim(), password, role, permissions)
+            .create_member(username.trim(), &display_name, password, role, permissions)
             .map_err(AppError::from)?;
         self.get(id)
     }
@@ -65,6 +67,7 @@ impl MemberService {
         &self,
         id: i64,
         password: Option<&str>,
+        display_name: Option<&str>,
         permissions: Option<&[String]>,
         actor_id: i64,
     ) -> Result<MemberInfo, AppError> {
@@ -77,6 +80,13 @@ impl MemberService {
         if user.role == ROLE_SUPER_ADMIN && id != actor_id {
             // Allow password reset of another super admin only by super admin (caller already checked manage)
             // But permission assignment is N/A for super admin
+        }
+
+        if let Some(name) = display_name {
+            let name = check_display_name(name)?;
+            self.db
+                .update_member_display_name(id, &name)
+                .map_err(AppError::from)?;
         }
 
         if let Some(pw) = password {
@@ -128,5 +138,49 @@ impl MemberService {
             }
         }
         Ok(())
+    }
+}
+
+/// 姓名是给人看的，不做唯一性校验；限制长度只是为了别把列表撑坏。
+fn check_display_name(name: &str) -> Result<String, AppError> {
+    let name = name.trim();
+    if name.chars().count() > 32 {
+        return Err(AppError::bad_request("姓名最多 32 个字"));
+    }
+    Ok(name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// 姓名可填、可改、可清空。清空是退回"显示账号"，不是报错。
+    #[test]
+    fn 姓名可填可改可清空() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).unwrap());
+        let svc = MemberService::new(db);
+
+        let m = svc.create("zhang", "张三", "password", None, &[]).unwrap();
+        assert_eq!(m.display_name, "张三");
+        assert_eq!(svc.list().unwrap()[0].display_name, "张三");
+        assert_eq!(svc.get(m.id).unwrap().display_name, "张三");
+
+        let renamed = svc.update(m.id, None, Some("张三丰"), None, 1).unwrap();
+        assert_eq!(renamed.display_name, "张三丰");
+
+        let cleared = svc.update(m.id, None, Some("  "), None, 1).unwrap();
+        assert_eq!(cleared.display_name, "");
+        // 账号不受影响。
+        assert_eq!(cleared.username, "zhang");
+    }
+
+    /// 姓名超长直接拒，别让列表被一行字撑破。
+    #[test]
+    fn 姓名太长会被拒() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).unwrap());
+        let svc = MemberService::new(db);
+        let long = "名".repeat(33);
+        assert!(svc.create("li", &long, "password", None, &[]).is_err());
     }
 }

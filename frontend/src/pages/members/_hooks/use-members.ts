@@ -31,8 +31,18 @@ export function useMembers() {
     void refresh();
   }, [refresh]);
 
-  const add = async (username: string, password: string, permissions: string[]) => {
-    const res = await createMember({ username, password, permissions });
+  const add = async (
+    username: string,
+    displayName: string,
+    password: string,
+    permissions: string[],
+  ) => {
+    const res = await createMember({
+      username,
+      display_name: displayName,
+      password,
+      permissions,
+    });
     if (!res.success) {
       toast.error(res.message || t('members.create_fail'));
       return false;
@@ -42,8 +52,18 @@ export function useMembers() {
     return true;
   };
 
-  const savePerms = async (id: number, permissions: string[]) => {
-    const res = await updateMember({ id, permissions });
+  /**
+   * 编辑成员：姓名和权限一次提交。
+   *
+   * `permissions` 传 undefined 表示"不动权限"—— 超级管理员的权限是固定的，
+   * 空数组会被服务端当成"清空权限"，所以不能顺手传 []。
+   */
+  const saveMember = async (id: number, displayName: string, permissions?: string[]) => {
+    const res = await updateMember({
+      id,
+      display_name: displayName.trim(),
+      permissions,
+    });
     if (!res.success) {
       toast.error(res.message || t('members.update_fail'));
       return false;
@@ -79,7 +99,7 @@ export function useMembers() {
     loading,
     refresh,
     add,
-    savePerms,
+    saveMember,
     resetPassword,
     remove,
   };

@@ -75,10 +75,12 @@ export function MembersPanel({ embedded = false }: { embedded?: boolean }) {
   const { t } = useTranslation();
   const m = useMembers();
   const catalog = usePermissionCatalog((s) => s.catalog);
+  const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [perms, setPerms] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editName, setEditName] = useState('');
   const [editPerms, setEditPerms] = useState<string[]>([]);
   const [pwId, setPwId] = useState<number | null>(null);
   const [newPw, setNewPw] = useState('');
@@ -90,8 +92,9 @@ export function MembersPanel({ embedded = false }: { embedded?: boolean }) {
 
   const onCreate = async () => {
     if (!username.trim() || password.length < 6) return;
-    const ok = await m.add(username.trim(), password, perms);
+    const ok = await m.add(username.trim(), displayName, password, perms);
     if (ok) {
+      setDisplayName('');
       setUsername('');
       setPassword('');
       setPerms([]);
@@ -116,7 +119,17 @@ export function MembersPanel({ embedded = false }: { embedded?: boolean }) {
       <Card>
         <CardContent className="space-y-4 p-4 sm:p-5">
           <h2 className="text-sm font-semibold">{t('members.add')}</h2>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="m-name">{t('members.display_name')}</Label>
+              <Input
+                id="m-name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder={t('members.display_name_hint')}
+                className="h-9"
+              />
+            </div>
             <div className="space-y-1.5">
               <Label htmlFor="m-user">{t('members.username')}</Label>
               <Input
@@ -157,7 +170,7 @@ export function MembersPanel({ embedded = false }: { embedded?: boolean }) {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>{t('members.username')}</TableHead>
+                <TableHead>{t('members.member')}</TableHead>
                 <TableHead>{t('members.role_member')}</TableHead>
                 <TableHead>{t('members.perm_nav')}</TableHead>
                 <TableHead className="text-right">{t('members.list')}</TableHead>
@@ -166,7 +179,13 @@ export function MembersPanel({ embedded = false }: { embedded?: boolean }) {
             <TableBody>
               {m.members.map((row) => (
                 <TableRow key={row.id}>
-                  <TableCell className="font-medium">{row.username}</TableCell>
+                  <TableCell>
+                    {/* 有姓名就显示姓名，账号退到副行 —— 列表是给人看的，不是给登录框看的。 */}
+                    <div className="font-medium">{row.display_name || row.username}</div>
+                    {row.display_name && (
+                      <div className="text-[11px] text-muted-foreground">{row.username}</div>
+                    )}
+                  </TableCell>
                   <TableCell>
                     <Badge variant="secondary">
                       {row.role === ROLE_SUPER_ADMIN ? t('members.role_super') : t('members.role_member')}
@@ -181,19 +200,19 @@ export function MembersPanel({ embedded = false }: { embedded?: boolean }) {
                   </TableCell>
                   <TableCell>
                     <div className="flex flex-wrap justify-end gap-2">
-                      {row.role !== ROLE_SUPER_ADMIN && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-8"
-                          onClick={() => {
-                            setEditingId(row.id);
-                            setEditPerms([...row.permissions]);
-                          }}
-                        >
-                          {t('members.edit_perms')}
-                        </Button>
-                      )}
+                      {/* 超级管理员也要能改姓名（权限是固定的，卡片里就不给选了）。 */}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8"
+                        onClick={() => {
+                          setEditingId(row.id);
+                          setEditName(row.display_name);
+                          setEditPerms([...row.permissions]);
+                        }}
+                      >
+                        {t('members.edit')}
+                      </Button>
                       <Button
                         variant="outline"
                         size="sm"
@@ -226,14 +245,30 @@ export function MembersPanel({ embedded = false }: { embedded?: boolean }) {
         <Card>
           <CardContent className="space-y-4 p-4 sm:p-5">
             <h2 className="text-sm font-semibold">
-              {t('members.edit_perms')} · {editing.username}
+              {t('members.edit')} · {editing.display_name || editing.username}
             </h2>
-            <PermPicker catalog={catalog} value={editPerms} onChange={setEditPerms} />
+            <div className="max-w-xs space-y-1.5">
+              <Label htmlFor="edit-name">{t('members.display_name')}</Label>
+              <Input
+                id="edit-name"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                placeholder={t('members.display_name_hint')}
+                className="h-9"
+              />
+            </div>
+            {editing.role !== ROLE_SUPER_ADMIN && (
+              <PermPicker catalog={catalog} value={editPerms} onChange={setEditPerms} />
+            )}
             <div className="flex gap-2">
               <Button
                 className="h-9"
                 onClick={async () => {
-                  const ok = await m.savePerms(editing.id, editPerms);
+                  const ok = await m.saveMember(
+                    editing.id,
+                    editName,
+                    editing.role === ROLE_SUPER_ADMIN ? undefined : editPerms,
+                  );
                   if (ok) setEditingId(null);
                 }}
               >

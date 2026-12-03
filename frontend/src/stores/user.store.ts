@@ -5,6 +5,8 @@ import { ROLE_SUPER_ADMIN } from '../lib/permissions';
 export type OpsUser = {
   id?: number;
   username: string;
+  /** 姓名。空 = 没填，显示时退回 username。 */
+  displayName?: string;
   role?: string;
   permissions?: string[];
 };

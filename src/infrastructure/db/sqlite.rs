@@ -21,6 +21,8 @@ pub const AUDIT_KEEP: i64 = 5000;
 pub struct UserRow {
     pub id: i64,
     pub username: String,
+    /// 姓名。空串 = 没填 —— 界面上的显示名要靠它服从"有名字就用名字"。
+    pub display_name: String,
     pub role: String,
     pub password_hash: String,
 }
@@ -112,6 +114,8 @@ impl Database {
         for stmt in [
             "ALTER TABLE users ADD COLUMN login_attempts INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE users ADD COLUMN locked_until TEXT",
+            // 姓名也是后加的：老库里只有账号，界面上只能显示 admin 这样的用户名。
+            "ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''",
         ] {
             let _ = conn.execute(stmt, []);
         }
@@ -128,6 +132,8 @@ impl Database {
             CREATE TABLE IF NOT EXISTS users (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 username      TEXT NOT NULL UNIQUE,
+                -- 姓名。和账号分开：登录用的是账号，列表和顶栏该显示真人名字。
+                display_name  TEXT NOT NULL DEFAULT '',
                 password_hash TEXT NOT NULL,
                 role          TEXT NOT NULL DEFAULT 'member',
                 -- 登录撞库防护：连续失败计数 + 锁定截止（UTC）。
@@ -604,14 +610,15 @@ impl Database {
     pub fn find_user_by_username(&self, username: &str) -> Result<Option<UserRow>> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         conn.query_row(
-            "SELECT id, username, role, password_hash FROM users WHERE username = ?1",
+            "SELECT id, username, display_name, role, password_hash FROM users WHERE username = ?1",
             params![username],
             |row| {
                 Ok(UserRow {
                     id: row.get(0)?,
                     username: row.get(1)?,
-                    role: row.get(2)?,
-                    password_hash: row.get(3)?,
+                    display_name: row.get(2)?,
+                    role: row.get(3)?,
+                    password_hash: row.get(4)?,
                 })
             },
         )
@@ -635,14 +642,15 @@ impl Database {
     pub fn find_user_by_id(&self, id: i64) -> Result<Option<UserRow>> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         conn.query_row(
-            "SELECT id, username, role, password_hash FROM users WHERE id = ?1",
+            "SELECT id, username, display_name, role, password_hash FROM users WHERE id = ?1",
             params![id],
             |row| {
                 Ok(UserRow {
                     id: row.get(0)?,
                     username: row.get(1)?,
-                    role: row.get(2)?,
-                    password_hash: row.get(3)?,
+                    display_name: row.get(2)?,
+                    role: row.get(3)?,
+                    password_hash: row.get(4)?,
                 })
             },
         )
@@ -782,18 +790,24 @@ impl Database {
     pub fn list_members(&self) -> Result<Vec<MemberInfo>> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         let mut stmt = conn.prepare(
-            "SELECT id, username, role, created_at FROM users ORDER BY id ASC",
+            "SELECT id, username, display_name, role, created_at FROM users ORDER BY id ASC",
         )?;
-        let users: Vec<(i64, String, String, String)> = stmt
+        let users: Vec<(i64, String, String, String, String)> = stmt
             .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
         drop(conn);
 
         let mut out = Vec::with_capacity(users.len());
-        for (id, username, role, created_at) in users {
+        for (id, username, display_name, role, created_at) in users {
             let permissions = if role == ROLE_SUPER_ADMIN {
                 Vec::new()
             } else {
@@ -802,6 +816,7 @@ impl Database {
             out.push(MemberInfo {
                 id,
                 username,
+                display_name,
                 role,
                 created_at,
                 permissions,
@@ -813,6 +828,7 @@ impl Database {
     pub fn create_member(
         &self,
         username: &str,
+        display_name: &str,
         password: &str,
         role: &str,
         permissions: &[String],
@@ -821,8 +837,8 @@ impl Database {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         let tx = conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO users(username, password_hash, role) VALUES(?1, ?2, ?3)",
-            params![username, password_hash, role],
+            "INSERT INTO users(username, display_name, password_hash, role) VALUES(?1, ?2, ?3, ?4)",
+            params![username, display_name, password_hash, role],
         )?;
         let id = tx.last_insert_rowid();
         if role != ROLE_SUPER_ADMIN {
@@ -843,6 +859,19 @@ impl Database {
         let n = conn.execute(
             "UPDATE users SET password_hash = ?1 WHERE id = ?2",
             params![password_hash, id],
+        )?;
+        if n == 0 {
+            return Err(anyhow!("用户不存在"));
+        }
+        Ok(())
+    }
+
+    /// 改姓名。空串是合法值 —— 成员把名字清空、退回显示账号。
+    pub fn update_member_display_name(&self, id: i64, display_name: &str) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let n = conn.execute(
+            "UPDATE users SET display_name = ?1 WHERE id = ?2",
+            params![display_name, id],
         )?;
         if n == 0 {
             return Err(anyhow!("用户不存在"));

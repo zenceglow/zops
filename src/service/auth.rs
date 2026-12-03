@@ -34,7 +34,7 @@ mod tests {
     #[test]
     fn 撞库锁定的计数与解锁() {
         let db = Database::open(Path::new(":memory:")).unwrap();
-        db.create_member("admin", "correct-horse", ROLE_SUPER_ADMIN, &[])
+        db.create_member("admin", "", "correct-horse", ROLE_SUPER_ADMIN, &[])
             .unwrap();
 
         // 没锁之前查不出剩余时间
@@ -119,6 +119,7 @@ impl AuthService {
         let auth = AuthUser {
             id: user.id,
             username: user.username.clone(),
+            display_name: user.display_name.clone(),
             role: user.role.clone(),
             permissions: permissions.clone(),
         };
@@ -126,6 +127,7 @@ impl AuthService {
         Ok(LoginOutcome::Ok(Box::new(LoginData {
             access_token,
             username: user.username,
+            display_name: user.display_name,
             role: user.role,
             permissions: auth.effective_permissions(),
         })))
@@ -141,6 +143,7 @@ impl AuthService {
         Ok(AuthUser {
             id: user.id,
             username: user.username,
+            display_name: user.display_name,
             role: user.role,
             permissions,
         })
@@ -153,6 +156,7 @@ impl AuthService {
         Ok(MeData {
             id: user.id,
             username: user.username,
+            display_name: user.display_name,
             role: user.role,
             permissions,
             created_at,

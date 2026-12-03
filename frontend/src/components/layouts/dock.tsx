@@ -233,8 +233,15 @@ export function Dock() {
 
         {/* 个人=进个人中心，不再弹菜单。退出登录放在那一页里 —— 它本来就该
             是"进来之后做的事"，而不是随时悬在头像上等着被误点。 */}
-        <NavLink to="/profile" aria-label={user?.username || 'Admin'} className={dockClass(pathname === '/profile')}>
-          <DockGlyph label={user?.username || 'Admin'} active={pathname === '/profile'}>
+        <NavLink
+          to="/profile"
+          aria-label={user?.displayName || user?.username || 'Admin'}
+          className={dockClass(pathname === '/profile')}
+        >
+          <DockGlyph
+            label={user?.displayName || user?.username || 'Admin'}
+            active={pathname === '/profile'}
+          >
             <NavUserIcon className="size-5" />
           </DockGlyph>
         </NavLink>

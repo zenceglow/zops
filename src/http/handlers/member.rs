@@ -16,6 +16,8 @@ use crate::shared::{ApiResponse, AppError};
 #[derive(Deserialize)]
 pub struct CreateMemberRequest {
     username: String,
+    #[serde(default)]
+    display_name: String,
     password: String,
     #[serde(default)]
     role: Option<String>,
@@ -28,6 +30,9 @@ pub struct UpdateMemberRequest {
     id: i64,
     #[serde(default)]
     password: Option<String>,
+    /// 姓名。传空串 = 清掉，界面退回显示账号。
+    #[serde(default)]
+    display_name: Option<String>,
     #[serde(default)]
     permissions: Option<Vec<String>>,
 }
@@ -61,9 +66,13 @@ async fn create(
 ) -> Result<Json<ApiResponse<MemberInfo>>, AppError> {
     require_perm(&user, OPS_MEMBER_MANAGE)?;
     let role = body.role.as_deref().unwrap_or(ROLE_MEMBER);
-    let member = state
-        .members
-        .create(&body.username, &body.password, Some(role), &body.permissions)?;
+    let member = state.members.create(
+        &body.username,
+        &body.display_name,
+        &body.password,
+        Some(role),
+        &body.permissions,
+    )?;
     Ok(Json(ApiResponse::ok(member)))
 }
 
@@ -76,6 +85,7 @@ async fn update(
     let member = state.members.update(
         body.id,
         body.password.as_deref(),
+        body.display_name.as_deref(),
         body.permissions.as_deref(),
         user.id,
     )?;

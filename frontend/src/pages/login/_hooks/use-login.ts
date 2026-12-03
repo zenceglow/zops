@@ -34,10 +34,17 @@ export function useLogin() {
         toast.error(res.message || t('login.error'));
         return;
       }
-      const { access_token, username: name, role, permissions } = res.data;
+      const {
+        access_token,
+        username: name,
+        display_name,
+        role,
+        permissions,
+      } = res.data;
       useAuthorizeStore.getState().setToken(access_token);
       useUserStore.getState().setUser({
         username: name,
+        displayName: display_name,
         role,
         permissions,
       });

@@ -19,6 +19,8 @@ pub const TOKEN_TTL_HOURS: i64 = 24;
 pub struct LoginData {
     pub access_token: String,
     pub username: String,
+    /// 成员自己填的姓名。空串 = 没填，界面上退回显示账号。
+    pub display_name: String,
     pub role: String,
     pub permissions: Vec<String>,
 }
@@ -27,6 +29,7 @@ pub struct LoginData {
 pub struct MeData {
     pub id: i64,
     pub username: String,
+    pub display_name: String,
     pub role: String,
     pub permissions: Vec<String>,
     /// 加入时间。个人中心显示用。
@@ -37,6 +40,7 @@ pub struct MeData {
 pub struct AuthUser {
     pub id: i64,
     pub username: String,
+    pub display_name: String,
     pub role: String,
     pub permissions: Vec<String>,
 }
@@ -67,6 +71,8 @@ impl AuthUser {
 pub struct MemberInfo {
     pub id: i64,
     pub username: String,
+    /// 成员自己填的姓名。空串 = 没填，界面上退回显示账号。
+    pub display_name: String,
     pub role: String,
     pub created_at: String,
     pub permissions: Vec<String>,
