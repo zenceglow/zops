@@ -1011,6 +1011,12 @@ mod tests {
             "脚本不该自带编译命令：\n{}",
             job.script
         );
+        // 私有源码不上服务器（开源轻量项目才允许 clone），骨架里不能带 clone。
+        assert!(
+            !job.script.contains("git clone"),
+            "脚本不该自带 git clone：\n{}",
+            job.script
+        );
 
         // 前端不发布宿主端口，产物落 ./dist
         let fe = svc
