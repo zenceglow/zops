@@ -487,6 +487,57 @@ impl AppMarketService {
             }
         }
 
+        // 这个应用**已经装过一份、但这次用了别的名字**：多半是忘了上次装过，
+        // 也可能真的想要第二份（换端口的多实例）。两种情况都得说出来 ——
+        // 不说的话，结果就是一台机器上躺着两份 MySQL，用户还不知道。
+        let installed = self.installed_map().unwrap_or_default();
+        let managed: HashSet<String> = installed.values().map(|i| i.name.clone()).collect();
+        if let Some(hit) = installed.get(spec.id) {
+            if hit.name != r.name && !hit.failed {
+                let ports = hit
+                    .ports
+                    .values()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join("、");
+                out.push(Check::warn(
+                    format!("{} 已经装过一份了（{}）", spec.name, hit.name),
+                    format!(
+                        "{} 正在用宿主端口 {ports}。这次会作为**第二份**装到 {}，除非你确实要两份",
+                        hit.name, r.name
+                    ),
+                    format!(
+                        "要重装就把应用名改回 {}；要第二份就确认端口和它不撞",
+                        hit.name
+                    ),
+                ));
+            }
+        }
+
+        // 机器上已经有同镜像的容器在跑，但不是应用市场装的（或者安装标记丢了）。
+        // host 网络的容器不发布端口，监听表里查不到它 —— 只能靠镜像认出来。
+        if let Ok(list) = self.containers.list().await {
+            for c in list.containers.iter().filter(|c| c.state == "running") {
+                if c.name == r.name || managed.contains(&c.name) {
+                    continue;
+                }
+                if !same_image(&c.image, spec.image) {
+                    continue;
+                }
+                out.push(Check::warn(
+                    format!("这台机器上已经有一个 {} 在跑（{}）", spec.name, c.name),
+                    format!(
+                        "容器 {} 用的镜像就是 {}。再装一份之前，先确认它不是你要复用的那个",
+                        c.name, c.image
+                    ),
+                    format!(
+                        "不装第二份的话，直接改 {} 的配置或先停掉它，别重复安装",
+                        c.name
+                    ),
+                ));
+            }
+        }
+
         if net::compose_plugin_available() == Some(false) {
             out.push(Check::block(
                 "这台机器上没有 docker compose v2 插件".to_string(),
@@ -506,26 +557,85 @@ impl AppMarketService {
         out
     }
 
-    /// 这台机器上**其它**应用市场应用声明过的宿主端口。
+    /// 这台机器上**其它**任务声明过的宿主端口。
     ///
-    /// 不看容器在不在跑，只看安装标记。理由：一个停着的 mysql-1 声明了 3306，
-    /// 现在装 mysql-2 也用 3306 会成功（端口确实是空的），但哪天把 mysql-1 起回来
-    /// 就撞了 —— 这类"过几天才炸"的冲突正是要在装之前说出来的。
+    /// 两个来源都要看：
+    /// 1. 应用市场的安装标记（`marker.ports`，用户改过的实际端口）；
+    /// 2. 其它部署任务的 `docker-compose.yml` 里写死的端口 —— 手写 compose 起的
+    ///    MySQL 不会留下应用市场标记，但它一样占着 3306。
+    ///
+    /// 不看容器在不在跑，只看声明。理由：一个停着的 mysql-1 声明了 3306，现在装
+    /// mysql-2 也用 3306 会成功（端口确实是空的），但哪天把 mysql-1 起回来就撞了。
     fn declared_ports(&self) -> HashMap<u16, String> {
         let mut out = HashMap::new();
         let Ok(jobs) = self.jobs.list() else {
             return out;
         };
         for job in jobs {
-            let Some(marker) = read_marker(&job.dir) else {
-                continue;
-            };
-            for port in marker.ports.values() {
-                out.entry(*port).or_insert_with(|| job.name.clone());
+            if let Some(marker) = read_marker(&job.dir) {
+                for port in marker.ports.values() {
+                    out.entry(*port).or_insert_with(|| job.name.clone());
+                }
+            }
+            let compose = std::path::Path::new(&job.dir).join("docker-compose.yml");
+            if let Ok(text) = std::fs::read_to_string(compose) {
+                for port in host_ports(&text) {
+                    out.entry(port).or_insert_with(|| job.name.clone());
+                }
             }
         }
         out
     }
+}
+
+/// compose 里端口映射的宿主端口。
+///
+/// 只认短格式的列表项（`- "3306:3306"` / `- 127.0.0.1:3306:3306` /
+/// `- 3306:3306/tcp`），这台机器上的 compose 都是这一种写法。长格式
+/// （`published:`）不常见，漏了也不影响主流程：真正的冲突还有监听表和 docker 兜着。
+fn host_ports(compose: &str) -> Vec<u16> {
+    let mut out = Vec::new();
+    for line in compose.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix('-') else {
+            continue;
+        };
+        let rest = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+        let parts: Vec<&str> = rest.split(':').collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        // 最后一段是容器端口（可能带 `/tcp`），倒数第二段才是宿主端口。
+        if let Ok(port) = parts[parts.len() - 2].trim().parse::<u16>() {
+            out.push(port);
+        }
+    }
+    out
+}
+
+/// 运行中的容器镜像 vs 清单里写的镜像，是不是"同一款"。
+///
+/// docker 会把 registry 前缀和 `library/` 补上：清单写 `mysql:8.4`，`docker ps`
+/// 可能给 `docker.io/library/mysql:8.4`。直接字符串比较会漏掉最常见的那种。
+fn same_image(running: &str, wanted: &str) -> bool {
+    fn norm(s: &str) -> (String, String) {
+        let s = s.split('@').next().unwrap_or(s);
+        let mut parts: Vec<&str> = s.split('/').collect();
+        if parts.len() > 1 {
+            let head = parts[0];
+            // 只有第一段带 `.` / `:` 或是 localhost 时，它才是 registry。
+            if head.contains('.') || head.contains(':') || head == "localhost" {
+                parts.remove(0);
+            }
+        }
+        let rest = parts.join("/");
+        let rest = rest.strip_prefix("library/").unwrap_or(&rest).to_string();
+        match rest.rsplit_once(':') {
+            Some((repo, tag)) => (repo.to_string(), tag.to_string()),
+            None => (rest, "latest".to_string()),
+        }
+    }
+    norm(running) == norm(wanted)
 }
 
 /// 端口检测。
@@ -600,10 +710,15 @@ fn port_findings(
 
         if let Some(other) = declared.get(host) {
             if other != &r.name {
-                out.push(Check::warn(
-                    format!("{label} {host} 和已安装的 {other} 声明的是同一个端口"),
-                    format!("{other} 现在没起容器（否则上面就报「已被占用」了），但它装的时候声明的也是 {host}"),
-                    format!("两个只能同时起一个：给这次换个宿主端口，或先删掉 {other}"),
+                // 不同任务声明同一个宿主端口 = 迟早撞。以前这条只报 warn，
+                // 结果是"黄条一闪、按钮照样能点"，装完第二个起不来 —— 正是
+                // "明明装了 MySQL 还让我再装一份"的来源。
+                out.push(Check::block(
+                    format!("{label} {host} 已经被 {other} 声明"),
+                    format!(
+                        "{other} 装的或部署任务里写的就是宿主端口 {host}，同一台机器上两个容器抢一个端口，后起的那个必然起不来"
+                    ),
+                    format!("给这次换个宿主端口（容器里照旧是 {container}），或先删掉 {other}"),
                 ));
             }
         }
@@ -1657,15 +1772,43 @@ mod tests {
     }
 
     #[test]
-    fn 另一个应用声明过的端口只报冲突() {
+    fn 另一个任务声明过的端口要挡住() {
         let (spec, r) = mysql_on(3306);
         let mut declared = HashMap::new();
         declared.insert(3306u16, "mysql-old".to_string());
 
         let checks = port_findings(&spec, &r, &[], &declared, None);
         assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].level, CheckLevel::Warn);
+        // 以前只报 warn，按钮照样能点 —— 装完第二个起不来。
+        assert_eq!(checks[0].level, CheckLevel::Block);
         assert!(checks[0].detail.contains("mysql-old"), "{}", checks[0].detail);
+    }
+
+    #[test]
+    fn compose_里的宿主端口能读出来() {
+        let compose = r#"
+services:
+  mysql:
+    image: mysql:8.4
+    ports:
+      - "3306:3306"
+  api:
+    ports:
+      - 127.0.0.1:8080:8080
+      - 9000:9000/tcp
+"#;
+        let mut ports = host_ports(compose);
+        ports.sort();
+        assert_eq!(ports, vec![3306, 8080, 9000]);
+    }
+
+    #[test]
+    fn 镜像比较认得_registry_前缀() {
+        assert!(same_image("docker.io/library/mysql:8.4", "mysql:8.4"));
+        assert!(same_image("mysql:8.4", "mysql:8.4"));
+        assert!(!same_image("mysql:8.0", "mysql:8.4"));
+        assert!(!same_image("mariadb:11", "mysql:8.4"));
+        assert!(same_image("redis", "redis:latest"));
     }
 
     #[test]
