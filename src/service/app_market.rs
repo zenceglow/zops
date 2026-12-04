@@ -503,7 +503,7 @@ impl AppMarketService {
                 out.push(Check::warn(
                     format!("{} 已经装过一份了（{}）", spec.name, hit.name),
                     format!(
-                        "{} 正在用宿主端口 {ports}。这次会作为**第二份**装到 {}，除非你确实要两份",
+                        "{} 正在用宿主端口 {ports}。这次会作为第二份装到 {}，除非你确实要两份",
                         hit.name, r.name
                     ),
                     format!(
@@ -638,6 +638,21 @@ fn same_image(running: &str, wanted: &str) -> bool {
     norm(running) == norm(wanted)
 }
 
+/// 给一个"被占了"的宿主端口找一个替身：从它往上试，跳过正在监听的、别的任务
+/// 声明过的，以及内核临时端口范围。找不到就返回 None —— 那时候硬给一个数字
+/// 只会把人往另一个坑里推。
+fn suggest_replacement(
+    host: u16,
+    busy: &HashSet<u16>,
+    declared: &HashMap<u16, String>,
+    ephemeral: Option<(u16, u16)>,
+) -> Option<u16> {
+    let limit = ephemeral.map(|(lo, _)| lo).unwrap_or(u16::MAX);
+    ((host + 1)..=host.saturating_add(200))
+        .filter(|p| *p < limit)
+        .find(|p| !busy.contains(p) && !declared.contains_key(p))
+}
+
 /// 端口检测。
 ///
 /// 三种情况，严重程度不一样：
@@ -678,6 +693,14 @@ fn port_findings(
                     format!("先到「应用与服务」里停掉（或删掉）{}，再回来部署", r.name),
                 ));
             } else {
+                let spare = suggest_replacement(*host, &busy, declared, ephemeral);
+                let fix = match spare {
+                    Some(p) => format!(
+                        "把宿主端口换成 {p}（容器里照旧是 {container}），或先停掉 {}",
+                        who_is(l)
+                    ),
+                    None => format!("把宿主端口换成别的（容器里照旧是 {container}），或先停掉 {}", who_is(l)),
+                };
                 out.push(Check::block(
                     format!("{label} {host} 已经被占用"),
                     format!(
@@ -685,7 +708,7 @@ fn port_findings(
                         who_is(l),
                         display_addr(l)
                     ),
-                    format!("把宿主端口换成别的（容器里照旧是 {container}），或先停掉 {}", who_is(l)),
+                    fix,
                 ));
             }
             // 已经占了就不用再报"将来会撞"这类次要的。
@@ -713,12 +736,17 @@ fn port_findings(
                 // 不同任务声明同一个宿主端口 = 迟早撞。以前这条只报 warn，
                 // 结果是"黄条一闪、按钮照样能点"，装完第二个起不来 —— 正是
                 // "明明装了 MySQL 还让我再装一份"的来源。
+                let spare = suggest_replacement(*host, &busy, declared, ephemeral);
+                let fix = match spare {
+                    Some(p) => format!("给这次换成 {p}（容器里照旧是 {container}），或先删掉 {other}"),
+                    None => format!("给这次换个宿主端口（容器里照旧是 {container}），或先删掉 {other}"),
+                };
                 out.push(Check::block(
                     format!("{label} {host} 已经被 {other} 声明"),
                     format!(
                         "{other} 装的或部署任务里写的就是宿主端口 {host}，同一台机器上两个容器抢一个端口，后起的那个必然起不来"
                     ),
-                    format!("给这次换个宿主端口（容器里照旧是 {container}），或先删掉 {other}"),
+                    fix,
                 ));
             }
         }
@@ -1769,6 +1797,28 @@ mod tests {
         assert!((10_000..32768).contains(&p), "{p}");
         // 范围下界低到没有安全区时不硬给数字，免得给出一个同样有问题的建议。
         assert!(suggest_ordinary_port(&busy, 9000).is_none());
+    }
+
+    #[test]
+    fn 被占的端口会给出可用的替身() {
+        let (spec, r) = mysql_on(3306);
+        let live = vec![listener(3306, "0.0.0.0", "mysqld", None)];
+        let checks = port_findings(&spec, &r, &live, &HashMap::new(), None);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].level, CheckLevel::Block);
+        // 光说"换个端口"等于让人自己试；直接给一个没被占的。
+        assert!(checks[0].fix.contains("3307"), "{}", checks[0].fix);
+    }
+
+    #[test]
+    fn 替身要跳过已声明的端口() {
+        let busy: HashSet<u16> = [3306u16].into_iter().collect();
+        let mut declared = HashMap::new();
+        declared.insert(3307u16, "mysql-old".to_string());
+        assert_eq!(
+            suggest_replacement(3306, &busy, &declared, None),
+            Some(3308)
+        );
     }
 
     #[test]

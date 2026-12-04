@@ -44,6 +44,18 @@ const LOG_POLL_MS = 1200;
 type Phase = 'form' | 'running' | 'done' | 'failed';
 
 /**
+ * 再装一份时的默认名字：`mysql` → `mysql-2`，`mysql-2` → `mysql-3`。
+ *
+ * 已安装时如果还沿用原名，这次部署会落进同一个部署目录、把第一份重装一遍 ——
+ * 用户点的是"部署多个"，结果却动了原来那个。
+ */
+function nextInstanceName(base: string): string {
+  const hit = base.match(/^(.*)-(\d+)$/);
+  if (hit) return `${hit[1]}-${Number(hit[2]) + 1}`;
+  return `${base}-2`;
+}
+
+/**
  * 一键部署的交互弹窗。
  *
  * 三件事必须同时成立，少了哪一条这个弹窗就是不合格的：
@@ -93,13 +105,18 @@ export function InstallDialog({
     if (!open || !app) return;
     setTab('params');
     setPhase('form');
-    // 装过就沿用**它自己**的名字和端口：重装要落在同一个目录里，换名字等于装第二份；
-    // 用默认端口更糟 —— 那个端口正被它自己的容器占着，预检会报"已被占用"。
-    setName(app.installed?.name || app.default_name);
+    // 已经装好了一份：这个入口是「部署多个」，默认给**第二份**的名字和端口。
+    // 沿用原名会重装第一份，沿用原端口会被预检挡住 —— 两个都不是用户点的意思。
+    // 装失败的那种（failed）反过来：那是"重试安装"，必须落在原来的目录里。
+    const addAnother = !!app.installed && !app.installed.failed;
+    setName(addAnother ? nextInstanceName(app.installed!.name) : app.installed?.name || app.default_name);
     setNetwork(app.installed?.network || 'local');
     setPorts(
       Object.fromEntries(
-        app.ports.map((p) => [p.key, String(app.installed?.ports?.[p.key] ?? p.host_default)]),
+        app.ports.map((p) => {
+          const used = app.installed?.ports?.[p.key] ?? p.host_default;
+          return [p.key, String(addAnother ? used + 1 : used)];
+        }),
       ),
     );
     setEnvVars(Object.fromEntries(app.env.map((e) => [e.key, e.default])));
