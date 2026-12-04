@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::password::{hash_password, verify_password};
 use crate::domain::auth::MemberInfo;
 use crate::domain::permission::ROLE_SUPER_ADMIN;
+use crate::domain::product::ProductRow;
 
 const META_INITIALIZED: &str = "initialized";
 const META_SETUP_SECRET_HASH: &str = "setup_secret_hash";
@@ -118,6 +119,9 @@ impl Database {
             "ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''",
             // 部署来源 IP 也是后加的：老记录没有，显示成空。
             "ALTER TABLE deploy_jobs ADD COLUMN actor_ip TEXT NOT NULL DEFAULT ''",
+            // release contract：任务类型 + 探针 TTL（小时）。
+            "ALTER TABLE deploy_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'backend'",
+            "ALTER TABLE deploy_jobs ADD COLUMN ttl_h INTEGER",
         ] {
             let _ = conn.execute(stmt, []);
         }
@@ -154,6 +158,19 @@ impl Database {
             CREATE TABLE IF NOT EXISTS config (
                 key   TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS product_registry (
+                product     TEXT PRIMARY KEY NOT NULL,
+                server      TEXT NOT NULL,
+                web         TEXT NOT NULL DEFAULT '',
+                port        INTEGER NOT NULL,
+                env_prefix  TEXT NOT NULL,
+                health      TEXT NOT NULL DEFAULT '/health',
+                ready       TEXT NOT NULL DEFAULT '',
+                public_api  TEXT NOT NULL DEFAULT '',
+                pages       TEXT NOT NULL DEFAULT '',
+                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
             CREATE TABLE IF NOT EXISTS object_stores (
@@ -224,6 +241,10 @@ impl Database {
                 -- 发起这次部署的请求来自哪个 IP。服务端自己看到的，不采信客户端自报 ——
                 -- 通知里「谁干的」要靠它，而不是靠 agent 自己起的名字。
                 actor_ip       TEXT NOT NULL DEFAULT '',
+                -- release contract：backend | frontend | oneshot | probe。
+                kind           TEXT NOT NULL DEFAULT 'backend',
+                -- oneshot/probe 的存活时长（小时）；业务任务为空。
+                ttl_h          INTEGER,
                 -- 跑成功之后按名字对上的那个容器。
                 container_name TEXT,
                 container_id   TEXT,
@@ -453,6 +474,8 @@ impl Database {
             conn: Mutex::new(conn),
         };
         db.migrate()?;
+        // 产品登记表种子：内置登记只补缺，不覆盖用户已改的值。
+        db.seed_product_registry(&crate::domain::product::default_registry())?;
         Ok(db)
     }
 
@@ -924,6 +947,127 @@ impl Database {
             params![key, value],
         )?;
         Ok(())
+    }
+
+    // ── 产品登记表（release contract 第 6 节）──
+
+    pub fn list_product_registry(&self) -> Result<Vec<ProductRow>> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let mut stmt = conn.prepare(
+            "SELECT product, server, web, port, env_prefix, health, ready, public_api, pages
+             FROM product_registry ORDER BY product ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ProductRow {
+                product: row.get(0)?,
+                server: row.get(1)?,
+                web: row.get(2)?,
+                port: row.get(3)?,
+                env_prefix: row.get(4)?,
+                health: row.get(5)?,
+                ready: row.get(6)?,
+                public_api: row.get(7)?,
+                pages: row.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_product(&self, product: &str) -> Result<Option<ProductRow>> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let mut stmt = conn.prepare(
+            "SELECT product, server, web, port, env_prefix, health, ready, public_api, pages
+             FROM product_registry WHERE product = ?1",
+        )?;
+        stmt.query_row(params![product], |row| {
+            Ok(ProductRow {
+                product: row.get(0)?,
+                server: row.get(1)?,
+                web: row.get(2)?,
+                port: row.get(3)?,
+                env_prefix: row.get(4)?,
+                health: row.get(5)?,
+                ready: row.get(6)?,
+                public_api: row.get(7)?,
+                pages: row.get(8)?,
+            })
+        })
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// 种子：内置登记只补缺，不覆盖用户已改的值。
+    pub fn seed_product_registry(&self, rows: &[ProductRow]) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        for r in rows {
+            conn.execute(
+                "INSERT INTO product_registry(product, server, web, port, env_prefix, health, ready, public_api, pages)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(product) DO NOTHING",
+                params![
+                    r.product,
+                    r.server,
+                    r.web,
+                    r.port as i64,
+                    r.env_prefix,
+                    r.health,
+                    r.ready,
+                    r.public_api,
+                    r.pages,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn upsert_product(&self, row: &ProductRow) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        conn.execute(
+            "INSERT INTO product_registry(product, server, web, port, env_prefix, health, ready, public_api, pages)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(product) DO UPDATE SET
+                server = excluded.server, web = excluded.web, port = excluded.port,
+                env_prefix = excluded.env_prefix, health = excluded.health,
+                ready = excluded.ready, public_api = excluded.public_api, pages = excluded.pages",
+            params![
+                row.product,
+                row.server,
+                row.web,
+                row.port as i64,
+                row.env_prefix,
+                row.health,
+                row.ready,
+                row.public_api,
+                row.pages,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 探针/一次性任务按 TTL 清理：先删记录，purge 时连目录删。
+    /// 返回 (删除的任务名列表, 还在运行被跳过的任务名列表)。
+    pub fn gc_probe_jobs(&self, older_than_h: i64) -> Result<Vec<DeployJobRow>> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
+        let mut stmt = conn.prepare(
+            &format!(
+                "SELECT {} FROM deploy_jobs
+                  WHERE kind IN ('oneshot', 'probe')
+                    AND ttl_h IS NOT NULL
+                    AND last_run_at IS NOT NULL
+                    AND datetime(last_run_at, '+' || ttl_h || ' hours') < datetime('now', ?1)",
+                Self::DEPLOY_JOB_COLS
+            ),
+        )?;
+        let rows = stmt.query_map(params![format!("-{older_than_h} hours")], Self::map_deploy_job)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 
     pub fn list_object_stores(&self) -> Result<Vec<ObjectStoreRow>> {
@@ -2184,7 +2328,7 @@ impl Database {
 
     // ── 部署任务 ─────────────────────────────────────────────────────────
 
-    const DEPLOY_JOB_COLS: &'static str = "id, name, note, script, source, status, actor, actor_kind, actor_ip, container_name, container_id, last_run_at, last_exit_code, last_duration_ms, created_at, updated_at";
+    const DEPLOY_JOB_COLS: &'static str = "id, name, note, script, source, status, actor, actor_kind, actor_ip, kind, ttl_h, container_name, container_id, last_run_at, last_exit_code, last_duration_ms, created_at, updated_at";
 
     fn map_deploy_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeployJobRow> {
         Ok(DeployJobRow {
@@ -2197,13 +2341,15 @@ impl Database {
             actor: row.get(6)?,
             actor_kind: row.get(7)?,
             actor_ip: row.get(8)?,
-            container_name: row.get(9)?,
-            container_id: row.get(10)?,
-            last_run_at: row.get(11)?,
-            last_exit_code: row.get(12)?,
-            last_duration_ms: row.get(13)?,
-            created_at: row.get(14)?,
-            updated_at: row.get(15)?,
+            kind: row.get(9)?,
+            ttl_h: row.get(10)?,
+            container_name: row.get(11)?,
+            container_id: row.get(12)?,
+            last_run_at: row.get(13)?,
+            last_exit_code: row.get(14)?,
+            last_duration_ms: row.get(15)?,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
         })
     }
 
@@ -2252,12 +2398,14 @@ impl Database {
         actor: &str,
         actor_kind: &str,
         actor_ip: &str,
+        kind: &str,
+        ttl_h: Option<i64>,
     ) -> Result<DeployJobRow> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         conn.execute(
-            "INSERT INTO deploy_jobs(id, name, note, source, actor, actor_kind, actor_ip)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, name, note, source, actor, actor_kind, actor_ip],
+            "INSERT INTO deploy_jobs(id, name, note, source, actor, actor_kind, actor_ip, kind, ttl_h)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, name, note, source, actor, actor_kind, actor_ip, kind, ttl_h],
         )?;
         drop(conn);
         self.get_deploy_job(id)?
@@ -2759,6 +2907,10 @@ pub struct DeployJobRow {
     pub actor_kind: String,
     /// 发起请求的来源 IP（服务端看到的）。空 = 老记录。
     pub actor_ip: String,
+    /// release contract：backend | frontend | oneshot | probe。
+    pub kind: String,
+    /// oneshot/probe 的存活时长（小时）。
+    pub ttl_h: Option<i64>,
     pub container_name: Option<String>,
     pub container_id: Option<String>,
     pub last_run_at: Option<String>,

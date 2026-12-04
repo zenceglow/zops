@@ -1,0 +1,329 @@
+//! 发布校验（release contract 第 7/8 节）。
+//!
+//! `release_validate` 背后的逻辑：把契约里的 block/warn 项跑一遍。只读，不落文件。
+//! 需要读部署目录里的文件（compose / Dockerfile / 二进制），所以挂 `DeployJobService`
+//! 与数据库（产品登记表）。
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::Serialize;
+
+use crate::domain::product::ProductRow;
+use crate::infrastructure::db::sqlite::Database;
+use crate::service::deploy_job::DeployJobService;
+use crate::shared::AppError;
+
+/// 校验级别：ok 通过、warn 建议修、block 硬性拦截。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckLevel {
+    Ok,
+    Warn,
+    Block,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Check {
+    pub level: CheckLevel,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReleaseReport {
+    pub ready: bool,
+    pub checks: Vec<Check>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product: Option<ProductRow>,
+}
+
+pub struct ReleaseService {
+    db: Arc<Database>,
+    deploy_jobs: Arc<DeployJobService>,
+}
+
+impl ReleaseService {
+    pub fn new(db: Arc<Database>, deploy_jobs: Arc<DeployJobService>) -> Self {
+        Self { db, deploy_jobs }
+    }
+
+    /// 校验一个发布请求。`compose` / `dockerfile` 传了就用传入的，缺省读目录内已有文件。
+    pub fn validate(
+        &self,
+        product: &str,
+        name: &str,
+        compose: Option<&str>,
+        dockerfile: Option<&str>,
+    ) -> Result<ReleaseReport, AppError> {
+        let mut checks = Vec::new();
+
+        // 1. 登记表命中。
+        let row = self.db.get_product(product).map_err(AppError::from)?;
+        match &row {
+            Some(r) => checks.push(Check {
+                level: CheckLevel::Ok,
+                code: "product_registered".into(),
+                message: format!("产品已登记：{} → {}:{}", r.product, r.server, r.port),
+            }),
+            None => {
+                checks.push(Check {
+                    level: CheckLevel::Block,
+                    code: "product_registered".into(),
+                    message: format!("产品 {product} 未登记，先登记再部署"),
+                });
+                return Ok(ReleaseReport { ready: false, checks, product: row });
+            }
+        }
+
+        // 2. 命名。
+        let named_kind = crate::domain::product::name_kind(name);
+        if named_kind.is_probe_like() {
+            checks.push(Check {
+                level: CheckLevel::Block,
+                code: "name_valid".into(),
+                message: "发布（backend/frontend）不能用探针命名；tmp-/probe- 只属于 oneshot/probe".into(),
+            });
+        } else {
+            checks.push(Check {
+                level: CheckLevel::Ok,
+                code: "name_valid".into(),
+                message: format!("命名合规：{name}"),
+            });
+        }
+
+        // 3. 端口。
+        if let Some(r) = &row {
+            let listeners = crate::infrastructure::system::listeners();
+            let owner = listeners.iter().find(|l| l.port == r.port);
+            match owner {
+                None => checks.push(Check {
+                    level: CheckLevel::Ok,
+                    code: "port_free".into(),
+                    message: format!("端口 {} 空闲", r.port),
+                }),
+                Some(u) => checks.push(Check {
+                    level: CheckLevel::Warn,
+                    code: "port_free".into(),
+                    message: format!(
+                        "端口 {} 被 {} 占用（容器 {:?}）—— 若是替换发布，用 release_run(replace=旧名)",
+                        r.port,
+                        u.process,
+                        u.container
+                    ),
+                }),
+            }
+        }
+
+        // 4. 目录内容 + compose + Dockerfile（能读才查）。
+        let dir = self.deploy_jobs.dir_of(name);
+        let compose_text = match compose {
+            Some(c) => Some(c.to_string()),
+            None => read_opt(&dir.join("docker-compose.yml")),
+        };
+        let dockerfile_text = match dockerfile {
+            Some(d) => Some(d.to_string()),
+            None => read_opt(&dir.join("Dockerfile")),
+        };
+
+        if let Some(c) = &compose_text {
+            self.check_compose(&mut checks, c, row.as_ref());
+        } else {
+            checks.push(Check {
+                level: CheckLevel::Block,
+                code: "compose_missing".into(),
+                message: "没有 docker-compose.yml，无法校验（先 create 或传 compose）".into(),
+            });
+        }
+
+        if let Some(d) = &dockerfile_text {
+            self.check_dockerfile(&mut checks, d, name);
+        } else {
+            checks.push(Check {
+                level: CheckLevel::Warn,
+                code: "dockerfile_missing".into(),
+                message: "没有 Dockerfile".into(),
+            });
+        }
+
+        // 5. 目录无源码。
+        self.check_no_source(&mut checks, &dir);
+
+        // 6. 二进制 ELF。
+        if let Some(r) = &row {
+            let bin = dir.join(&r.server);
+            if bin.is_file() {
+                match elf_kind(&bin) {
+                    Some((class, gnu)) => checks.push(Check {
+                        level: if gnu { CheckLevel::Ok } else { CheckLevel::Block },
+                        code: "binary_gnu_elf".into(),
+                        message: format!(
+                            "二进制 {} {}，{}",
+                            r.server,
+                            class,
+                            if gnu { "GNU ABI" } else { "非 GNU（要求 Linux GNU ELF）" }
+                        ),
+                    }),
+                    None => checks.push(Check {
+                        level: CheckLevel::Warn,
+                        code: "binary_gnu_elf".into(),
+                        message: format!("{} 不是 ELF（或尚未上传产物）", r.server),
+                    }),
+                }
+            }
+        }
+
+        let ready = !checks.iter().any(|c| c.level == CheckLevel::Block);
+        Ok(ReleaseReport { ready, checks, product: row })
+    }
+
+    fn check_compose(&self, checks: &mut Vec<Check>, text: &str, row: Option<&ProductRow>) {
+        let has = |needle: &str| text.contains(needle);
+        let push = |checks: &mut Vec<Check>, level: CheckLevel, code: &str, msg: &str| {
+            checks.push(Check { level, code: code.into(), message: msg.to_string() });
+        };
+
+        if has("networks:") && has("name: local") {
+            push(checks, CheckLevel::Ok, "network_local", "网络 local 已接");
+        } else if has("name: local") {
+            push(checks, CheckLevel::Ok, "network_local", "网络 local 已接");
+        } else {
+            push(checks, CheckLevel::Block, "network_local", "compose 必须接外部网络 local");
+        }
+
+        push(
+            checks,
+            if has("restart: always") { CheckLevel::Ok } else { CheckLevel::Warn },
+            "restart_always",
+            if has("restart: always") { "restart: always 已设" } else { "缺 restart: always" },
+        );
+
+        push(
+            checks,
+            if has("json-file") && has("max-size") && has("max-file") {
+                CheckLevel::Ok
+            } else {
+                CheckLevel::Warn
+            },
+            "log_rotation",
+            if has("json-file") { "日志 json-file 已设" } else { "缺日志轮转（json-file 50m×10）" },
+        );
+
+        push(
+            checks,
+            if has("TZ=Asia/Shanghai") { CheckLevel::Ok } else { CheckLevel::Warn },
+            "timezone",
+            if has("TZ=Asia/Shanghai") { "时区 Asia/Shanghai" } else { "缺 TZ=Asia/Shanghai" },
+        );
+
+        push(
+            checks,
+            if has("APP_ENV=prod") { CheckLevel::Ok } else { CheckLevel::Block },
+            "app_env_prod",
+            if has("APP_ENV=prod") { "APP_ENV=prod" } else { "缺 APP_ENV=prod" },
+        );
+
+        if let Some(r) = row {
+            let pfx = &r.env_prefix;
+            let ok_msg = format!("变量前缀 {} 已用", pfx);
+            let warn_msg = format!("未发现变量前缀 {}（应为 ZG_<PRODUCT>__*）", pfx);
+            push(
+                checks,
+                if has(pfx.as_str()) { CheckLevel::Ok } else { CheckLevel::Warn },
+                "env_prefix",
+                if has(pfx.as_str()) { &ok_msg } else { &warn_msg },
+            );
+        }
+
+        push(
+            checks,
+            if has("healthcheck") || has("wget") { CheckLevel::Ok } else { CheckLevel::Warn },
+            "healthcheck",
+            if has("healthcheck") { "healthcheck 已配" } else { "无 healthcheck（有 /health 应配）" },
+        );
+    }
+
+    fn check_dockerfile(&self, checks: &mut Vec<Check>, text: &str, name: &str) {
+        let low = text.to_lowercase();
+        let push = |checks: &mut Vec<Check>, level: CheckLevel, code: &str, msg: &str| {
+            checks.push(Check { level, code: code.into(), message: msg.to_string() });
+        };
+
+        if low.contains("debian:bookworm-slim") {
+            push(checks, CheckLevel::Ok, "base_image", "基础镜像 debian:bookworm-slim");
+        } else if low.contains("alpine") {
+            push(
+                checks,
+                CheckLevel::Warn,
+                "base_image",
+                "基础镜像是 alpine，契约要求 debian:bookworm-slim（历史兼容暂放行）",
+            );
+        } else {
+            push(checks, CheckLevel::Block, "base_image", "基础镜像必须是 debian:bookworm-slim");
+        }
+
+        let copy_lines: Vec<&str> = low
+            .lines()
+            .filter(|l| l.trim_start().starts_with("copy"))
+            .collect();
+        let copies_binary = copy_lines.iter().any(|l| l.contains(name));
+        let copies_source = copy_lines
+            .iter()
+            .any(|l| l.contains("src") || l.contains(".cargo") || l.contains("package.json") || l.contains("cargo.toml"));
+        if copies_binary && !copies_source {
+            push(checks, CheckLevel::Ok, "copy_only_binary", "Dockerfile 仅 COPY 二进制");
+        } else if copies_source {
+            push(checks, CheckLevel::Block, "copy_only_binary", "Dockerfile 复制了源码，禁止");
+        } else {
+            push(checks, CheckLevel::Warn, "copy_only_binary", "未识别 COPY 二进制（检查 COPY 目标）");
+        }
+
+        if low.contains("cargo build")
+            || low.contains("go build")
+            || low.contains("npm run build")
+            || low.contains("npm install")
+            || low.contains("pnpm build")
+            || low.contains("zig build")
+            || low.contains("mvn ")
+        {
+            push(checks, CheckLevel::Block, "no_build_in_script", "Dockerfile 含构建命令，禁止");
+        }
+    }
+
+    fn check_no_source(&self, checks: &mut Vec<Check>, dir: &Path) {
+        if !dir.is_dir() {
+            return;
+        }
+        for bad in [".git", "src", "Cargo.toml", "package.json", "node_modules"] {
+            if dir.join(bad).exists() {
+                checks.push(Check {
+                    level: CheckLevel::Block,
+                    code: "no_source_in_dir".into(),
+                    message: format!("部署目录含源码标记 {bad}，禁止"),
+                });
+                return;
+            }
+        }
+    }
+}
+
+fn read_opt(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+/// 判断是不是 ELF，返回 (位数, 是否 GNU ABI)。
+/// GNU ELF 的 `EI_OSABI`（e_ident[7]）为 0（SysV/GNU）或 3（GNU）。musl 通常也是 0，
+/// 但契约只要求"Linux GNU ELF"，这里主要挡住 macOS Mach-O 与裸二进制。
+fn elf_kind(path: &Path) -> Option<(String, bool)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 64];
+    let n = f.read(&mut head).ok()?;
+    if n < 20 || &head[0..4] != b"\x7fELF" {
+        return None;
+    }
+    let class = if head[4] == 1 { "32-bit".to_string() } else { "64-bit".to_string() };
+    let osabi = head[7];
+    let gnu = osabi == 0 || osabi == 3;
+    Some((class, gnu))
+}

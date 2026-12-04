@@ -13,6 +13,7 @@ use crate::service::{
     gateway::GatewayService, logs::LogService, member::MemberService,
     install_job::InstallJobService,
     notify::NotifyService,
+    release::ReleaseService,
     security::SecurityService,
     selfupdate::SelfUpdateService, setup::SetupService,
     system::SystemService,
@@ -29,6 +30,8 @@ pub struct AppState {
     pub deploy: Arc<DeployService>,
     /// 部署任务通道：目录 + 产物 + 脚本 + 记录。
     pub deploy_jobs: Arc<DeployJobService>,
+    /// 发布校验（release contract）。
+    pub release: Arc<ReleaseService>,
     /// 应用市场：内置应用的清单、参数校验与一键部署。装完落到部署任务通道上。
     pub app_market: Arc<AppMarketService>,
     pub files: Arc<FilesService>,

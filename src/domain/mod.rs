@@ -9,6 +9,7 @@ pub mod deploy_job;
 pub mod logs;
 pub mod mcp;
 pub mod permission;
+pub mod product;
 pub mod security;
 pub mod setup;
 pub mod system;

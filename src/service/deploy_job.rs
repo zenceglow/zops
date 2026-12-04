@@ -19,7 +19,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use crate::domain::deploy_job::{DeployFile, DeployJob, DeployRun, RunLog};
+use crate::domain::deploy_job::{
+    DeployFile, DeployFileContent, DeployFileEntry, DeployJob, DeployRun, RunLog,
+};
+use crate::domain::product::JobKind;
 use crate::infrastructure::db::sqlite::{Database, DeployJobRow, DeployRunRow};
 use crate::service::notify::{hostname, NotifyService};
 use crate::shared::AppError;
@@ -94,6 +97,35 @@ impl DeployJobService {
         Ok(out)
     }
 
+    /// 只列正式任务（backend/frontend），把 oneshot/probe 探针挡在默认视图外。
+    /// release contract：`job_list` 默认仅 prod，`include_probes=true` 才列探针。
+    pub fn list_prod(&self) -> Result<Vec<DeployJob>, AppError> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|j| !JobKind::parse(&j.kind).map(|k| k.is_probe_like()).unwrap_or(false))
+            .collect())
+    }
+
+    /// 探针 GC：清理过期的 oneshot/probe（按 ttl_h）。返回命中的任务名。
+    /// dry_run=true 只列不删。目录删除要过 purge 语义与路径校验，交给 delete_with。
+    pub fn probe_gc(&self, older_than_h: i64, dry_run: bool) -> Result<Vec<String>, AppError> {
+        let rows = self.db.gc_probe_jobs(older_than_h).map_err(AppError::from)?;
+        let mut matched = Vec::with_capacity(rows.len());
+        for row in rows {
+            if row.status == STATUS_RUNNING {
+                continue;
+            }
+            if !dry_run {
+                self.db
+                    .delete_deploy_job(&row.id)
+                    .map_err(AppError::from)?;
+            }
+            matched.push(row.name);
+        }
+        Ok(matched)
+    }
+
     pub fn get(&self, id: &str) -> Result<DeployJob, AppError> {
         let row = self
             .db
@@ -141,6 +173,8 @@ impl DeployJobService {
             actor: row.actor,
             actor_kind: row.actor_kind,
             actor_ip: row.actor_ip,
+            kind: row.kind,
+            ttl_h: row.ttl_h,
             container_name: row.container_name,
             container_id: row.container_id,
             last_run_at: row.last_run_at,
@@ -158,6 +192,10 @@ impl DeployJobService {
     /// compose / Dockerfile / 部署脚本按这台机器的既有习惯写好 —— 网络 `local`、
     /// `restart: always`、`TZ`、日志轮转、前端不发布端口 / 后端发布一个。
     /// 规范写在文档里只能靠自觉，写进创建动作里才是"一个规范"。
+    ///
+    /// **探针规则**（release contract 第 5 节）：`kind` 为 oneshot/probe 时默认只跑
+    /// shell，**不写 compose 骨架、不起容器、不占端口**；名字强制 `tmp-`/`probe-`
+    /// 前缀，带 TTL。
     pub fn create(
         &self,
         name: &str,
@@ -168,10 +206,45 @@ impl DeployJobService {
         actor_ip: &str,
         kind: &str,
         port: Option<u16>,
+        ttl_h: Option<i64>,
     ) -> Result<DeployJob, AppError> {
+        let kind = JobKind::parse(kind).unwrap_or(JobKind::Backend);
         let name = self.check_name(name)?;
+
+        // 探针/一次性：只跑 shell，不落 compose 骨架。
+        if kind.is_probe_like() {
+            let prefix_ok = match kind {
+                JobKind::Oneshot => name.starts_with("tmp-"),
+                JobKind::Probe => name.starts_with("probe-"),
+                _ => true,
+            };
+            if !prefix_ok {
+                return Err(AppError::bad_request(format!(
+                    "{kind} 类型的任务名必须以 {prefix} 开头（用 tmp- 或 probe- 前缀）",
+                    kind = kind.as_str(),
+                    prefix = match kind {
+                        JobKind::Oneshot => "tmp-",
+                        JobKind::Probe => "probe-",
+                        _ => "",
+                    }
+                )));
+            }
+            let ttl = ttl_h.or_else(|| kind.default_ttl_h().map(|v| v as i64));
+            let dir = self.dir_of(name);
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| AppError::internal(format!("创建 {} 失败：{e}", dir.display())))?;
+            let id = uuid::Uuid::new_v4().to_string();
+            self.db
+                .create_deploy_job(
+                    &id, name, note.trim(), source, actor, actor_kind, actor_ip,
+                    kind.as_str(), ttl,
+                )
+                .map_err(AppError::from)?;
+            return self.get(&id);
+        }
+
         // 骨架。前端只在网关后面（不发布宿主端口），后端发布一个宿主端口。
-        let frontend = kind == "frontend";
+        let frontend = kind == JobKind::Frontend;
         let port = if frontend {
             0
         } else {
@@ -185,6 +258,7 @@ impl DeployJobService {
         ];
         self.persist(
             name, note, source, actor, actor_kind, actor_ip, &files, &script,
+            kind.as_str(), ttl_h,
         )
     }
 
@@ -211,6 +285,7 @@ impl DeployJobService {
         let name = self.check_name(name)?;
         self.persist(
             name, note, source, actor, actor_kind, actor_ip, files, script,
+            "backend", None,
         )
     }
 
@@ -244,6 +319,8 @@ impl DeployJobService {
         actor_ip: &str,
         files: &[(&str, String)],
         script: &str,
+        kind: &str,
+        ttl_h: Option<i64>,
     ) -> Result<DeployJob, AppError> {
         let source = if source == "agent" { "agent" } else { "manual" };
         let dir = self.dir_of(name);
@@ -268,7 +345,7 @@ impl DeployJobService {
         let id = uuid::Uuid::new_v4().to_string();
         self.db
             .create_deploy_job(
-                &id, name, note.trim(), source, actor, actor_kind, actor_ip,
+                &id, name, note.trim(), source, actor, actor_kind, actor_ip, kind, ttl_h,
             )
             .map_err(AppError::from)?;
         // 脚本直接落库：面板第 2 步、agent 的 put_script 都从这儿起步。
@@ -351,6 +428,171 @@ impl DeployJobService {
         self.db.delete_deploy_job(id).map_err(AppError::from)?;
         // 目录留着：里面是用户传上去的产物，删记录不该顺手删文件。
         Ok(())
+    }
+
+    /// 删任务，`purge=true` 时连部署目录一起删。
+    ///
+    /// 面板上的「删除」故意只删记录：目录里可能有用户下回还要用的产物。
+    /// 但 agent 建的一次性任务（`tmp-*`、`zops-*-verify`）反过来了 ——
+    /// 记录和目录都是垃圾，只删记录会在 `/opt/docker-apps/` 里留下一个
+    /// 没有归属的目录。这个入口就是给那种收尾用的，删目录前会核对它确实
+    /// 在部署根目录下面，且不是根目录本身。
+    pub fn delete_with(&self, id: &str, purge: bool) -> Result<(String, bool), AppError> {
+        let job = self.get(id)?;
+        if job.status == STATUS_RUNNING {
+            return Err(AppError::bad_request("正在部署，不能删"));
+        }
+
+        let mut removed_dir = false;
+        if purge {
+            let dir = self.dir_of(&job.name);
+            if dir.exists() {
+                let root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+                let canon = std::fs::canonicalize(&dir)
+                    .map_err(|e| AppError::internal(format!("解析 {} 失败：{e}", dir.display())))?;
+                if canon == root || !canon.starts_with(&root) {
+                    return Err(AppError::bad_request(format!(
+                        "拒绝删除部署目录之外的路径：{}",
+                        canon.display()
+                    )));
+                }
+                std::fs::remove_dir_all(&canon)
+                    .map_err(|e| AppError::internal(format!("删除 {} 失败：{e}", canon.display())))?;
+                removed_dir = true;
+            }
+        }
+
+        self.db.delete_deploy_job(id).map_err(AppError::from)?;
+        Ok((job.name, removed_dir))
+    }
+
+    /// 列部署目录里的文件。侦查用，不落任何记录。
+    pub fn list_files(&self, job: &DeployJob) -> Result<Vec<DeployFileEntry>, AppError> {
+        const MAX_ENTRIES: usize = 200;
+        const MAX_DEPTH: usize = 3;
+
+        let dir = self.dir_of(&job.name);
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+
+        let mut out = Vec::new();
+        let mut stack = vec![(dir.clone(), 0usize)];
+        while let Some((current, depth)) = stack.pop() {
+            if out.len() >= MAX_ENTRIES {
+                break;
+            }
+            let Ok(read) = std::fs::read_dir(&current) else {
+                continue;
+            };
+            for entry in read.filter_map(|e| e.ok()) {
+                if out.len() >= MAX_ENTRIES {
+                    break;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                // `.git` 只会在有人违规把源码 clone 上来时出现，不列出来添乱。
+                if name == ".git" {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                let rel = path
+                    .strip_prefix(&dir)
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| name.clone());
+                let is_dir = meta.is_dir();
+                out.push(DeployFileEntry {
+                    path: rel,
+                    size: if is_dir { 0 } else { meta.len() },
+                    is_dir,
+                    modified: meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs()),
+                });
+                if is_dir && depth < MAX_DEPTH && !meta.file_type().is_symlink() {
+                    stack.push((path, depth + 1));
+                }
+            }
+        }
+
+        out.sort_by(|a, b| {
+            let kind = |e: &DeployFileEntry| if e.is_dir { 0 } else { 1 };
+            kind(a).cmp(&kind(b)).then_with(|| a.path.cmp(&b.path))
+        });
+        Ok(out)
+    }
+
+    /// 读部署目录里的一个文本文件。
+    ///
+    /// 三条约束，都是为了让「读一眼」不再需要起一个容器或建一个任务：
+    /// - 路径必须是部署目录内的相对路径，且解析后仍在目录里（符号链接也绕不出去）；
+    /// - 只读前 `max_bytes`，二进制直接拒绝 —— 二进制塞进 JSON 没有意义；
+    /// - `keys_only=true` 时按 dotenv 处理：只留键名，值打码。`.env` 里的值
+    ///   是凭据，agent 要的是「有哪些键」，不是「值是多少」。
+    pub fn read_file(
+        &self,
+        job: &DeployJob,
+        rel_path: &str,
+        max_bytes: usize,
+        keys_only: bool,
+    ) -> Result<DeployFileContent, AppError> {
+        use std::io::Read;
+
+        let rel = safe_rel_path(rel_path)?;
+        let dir = self.dir_of(&job.name);
+        let target = dir.join(&rel);
+
+        let canon_dir = std::fs::canonicalize(&dir)
+            .map_err(|e| AppError::bad_request(format!("部署目录不存在：{e}")))?;
+        let canon = std::fs::canonicalize(&target)
+            .map_err(|e| AppError::bad_request(format!("读取 {rel} 失败：{e}")))?;
+        if !canon.starts_with(&canon_dir) {
+            return Err(AppError::bad_request(format!(
+                "路径必须是部署目录内的相对路径：{rel}"
+            )));
+        }
+
+        let meta = std::fs::metadata(&canon)
+            .map_err(|e| AppError::bad_request(format!("读取 {rel} 失败：{e}")))?;
+        if meta.is_dir() {
+            return Err(AppError::bad_request(format!("{rel} 是一个目录，先用 list_files 看里面")));
+        }
+
+        let limit = max_bytes.clamp(1024, 256 * 1024);
+        let mut buf = Vec::new();
+        std::fs::File::open(&canon)
+            .map_err(|e| AppError::bad_request(format!("打开 {rel} 失败：{e}")))?
+            .take((limit + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| AppError::internal(format!("读取 {rel} 失败：{e}")))?;
+
+        let binary = buf.iter().take(8192).any(|b| *b == 0);
+        let truncated = buf.len() > limit || meta.len() > limit as u64;
+        buf.truncate(limit);
+
+        let mut content = if binary {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&buf).to_string()
+        };
+        let mut redacted = false;
+        if keys_only && !binary {
+            content = redact_values(&content);
+            redacted = true;
+        }
+
+        Ok(DeployFileContent {
+            path: rel,
+            size: meta.len(),
+            content,
+            truncated,
+            binary,
+            redacted,
+        })
     }
 
     // ── 产物 ──
@@ -852,6 +1094,25 @@ pub fn valid_name(name: &str) -> bool {
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
 }
 
+/// 读 `.env` 时只留键名：`DB_PASSWORD=***`。
+///
+/// 注释、空行、没有 `=` 的行原样保留 —— agent 看的是结构，不是秘密。
+fn redact_values(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return line.to_string();
+            }
+            match line.split_once('=') {
+                Some((key, _)) => format!("{key}=***"),
+                None => line.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// 上传路径：必须是部署目录内的相对路径。
 fn safe_rel_path(raw: &str) -> Result<String, AppError> {
     let raw = raw.trim().trim_start_matches("./");
@@ -998,6 +1259,52 @@ mod tests {
         }
     }
 
+    /// 读 `.env` 只回键名：agent 要核对的是配置项叫什么，不是凭据是什么。
+    #[test]
+    fn 读_env_时值要打码() {
+        let text = "# 数据库\nDB_HOST=127.0.0.1\nDB_PASSWORD=s3cret\n\nNO_EQUALS\n";
+        let out = redact_values(text);
+        assert!(out.contains("DB_HOST=***"));
+        assert!(out.contains("DB_PASSWORD=***"));
+        assert!(!out.contains("s3cret"), "值不能出现：{out}");
+        assert!(out.contains("# 数据库"), "注释要留着");
+        assert!(out.contains("NO_EQUALS"), "不是键值对的行原样保留");
+    }
+
+    /// oneshot/probe 默认只跑 shell：不写 compose 骨架、不占端口，带 TTL。
+    #[test]
+    fn 探针任务不写骨架且强制前缀() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).unwrap());
+        let root = std::env::temp_dir().join(format!("zops-probe-{}", std::process::id()));
+        let svc = DeployJobService::new(db, root.clone(), None);
+
+        // 名字不带前缀 → 拒绝。
+        assert!(
+            svc.create("bad-name", "", "agent", "t", "agent", "127.0.0.1", "probe", None, None)
+                .is_err(),
+            "probe 任务名必须 probe- 前缀"
+        );
+
+        // 合规的 probe：不写 compose/Dockerfile，带默认 TTL。
+        let job = svc
+            .create("probe-netcheck", "", "agent", "t", "agent", "127.0.0.1", "probe", None, None)
+            .unwrap();
+        assert_eq!(job.kind, "probe");
+        assert_eq!(job.ttl_h, Some(1), "probe 默认 TTL 1h");
+        assert!(job.files.is_empty(), "探针不该落骨架产物");
+        let dir = svc.dir_of("probe-netcheck");
+        assert!(!dir.join("docker-compose.yml").exists(), "探针不写 compose");
+        assert!(!dir.join("Dockerfile").exists(), "探针不写 Dockerfile");
+
+        // oneshot：tmp- 前缀，默认 24h。
+        let job2 = svc
+            .create("tmp-verify-promo", "", "agent", "t", "agent", "127.0.0.1", "oneshot", None, None)
+            .unwrap();
+        assert_eq!(job2.ttl_h, Some(24), "oneshot 默认 TTL 24h");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 创建即落规范：不管发起者是人还是 agent，建出来的目录都是同一套骨架。
     #[test]
     fn 创建时写出规范骨架() {
@@ -1006,7 +1313,7 @@ mod tests {
         let svc = DeployJobService::new(db, root.clone(), None);
 
         let job = svc
-            .create("zops-spec-app", "", "manual", "tester", "user", "127.0.0.1", "backend", Some(8123))
+            .create("zops-spec-app", "", "manual", "tester", "user", "127.0.0.1", "backend", Some(8123), None)
             .unwrap();
         let dir = svc.dir_of("zops-spec-app");
         for f in ["docker-compose.yml", "Dockerfile", "deploy.sh"] {
@@ -1039,7 +1346,7 @@ mod tests {
 
         // 前端不发布宿主端口，产物落 ./dist
         let fe = svc
-            .create("zops-spec-fe", "", "manual", "tester", "user", "127.0.0.1", "frontend", None)
+            .create("zops-spec-fe", "", "manual", "tester", "user", "127.0.0.1", "frontend", None, None)
             .unwrap();
         let fe_compose =
             std::fs::read_to_string(svc.dir_of("zops-spec-fe").join("docker-compose.yml")).unwrap();
@@ -1066,6 +1373,7 @@ mod tests {
                 "user",
                 "127.0.0.1",
                 "backend",
+                None,
                 None,
             )
             .unwrap();
@@ -1179,6 +1487,7 @@ mod tests {
                 "agent",
                 "203.0.113.9",
                 "backend",
+                None,
                 None,
             )
             .unwrap();

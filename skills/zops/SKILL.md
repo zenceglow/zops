@@ -66,6 +66,8 @@ author: Zenceglow
 | `ops_container_list` | Docker 容器列表 | read |
 | `ops_container_status` | Docker 引擎可用性与版本 | read |
 | `ops_container_logs` | 容器最近日志（`tail` 默认 100） | read |
+| `ops_container_inspect` | 容器详情：状态、网络、挂载、端口、环境变量**键名** | read |
+| `ops_http_probe` | 从宿主机发 GET/HEAD 探活（超时 + 大小上限） | read |
 | `ops_gateway_status` | Caddy 状态（runtime / 容器名 / 版本 / 配置文件） | read |
 | `ops_gateway_logs` | Caddy 自己的日志（`tail` 默认 300），502 / 证书问题的第一现场 | read |
 | `ops_caddyfile_get` | 读取 Caddyfile 原文 | read |
@@ -84,8 +86,47 @@ author: Zenceglow
 | `ops_deploy_job_list` / `_get` | 部署任务列表 / 详情（脚本、产物、记录） | read |
 | `ops_deploy_job_create` | 建部署任务（= 建 `/opt/docker-apps/<name>/` 目录） | **write** |
 | `ops_deploy_job_put_file` / `_put_script` | 写文本产物 / 写部署脚本 | **write** |
+| `ops_deploy_job_files` | 列部署目录里的文件（路径 / 大小 / 时间） | read |
+| `ops_deploy_job_read_file` | 读部署目录里的文本文件（`.env` 默认只回键名） | read |
+| `ops_deploy_job_delete` | 删任务；`purge=true` 连目录一起删 | **write** |
 | `ops_deploy_job_run` | 执行部署脚本 | **write** |
 | `ops_deploy_job_log` | 增量拉部署日志（进度） | read |
+| `release_validate` | 发布前校验（登记表/命名/端口/compose 契约/Dockerfile/ELF），只读 | read |
+| `probe_gc` | 清理过期 oneshot/probe（按 TTL）；dry_run 默认 true | **write** |
+
+## 任务类型与探针纪律（release contract）
+
+`ops_deploy_job_create` 的 `kind` 决定任务形态：
+
+| kind | 能否 compose up | 名字前缀 | TTL | 用途 |
+|---|---|---|---|---|
+| `backend` | ✅ | `zenceglow-<product>-server` | 无 | 长期后端服务 |
+| `frontend` | ✅ | `zenceglow-<product>-web` | 无 | 长期前端静态站 |
+| `oneshot` | ❌ 只跑 shell | `tmp-` | 默认 24h | 一次性运维 |
+| `probe` | ❌ 只跑 shell | `probe-` | 默认 1h | 诊断/探针 |
+
+**oneshot/probe 默认不起容器、不占端口、不写 compose 骨架。** 到期由 `probe_gc` 清。
+`ops_deploy_job_list` 默认只列 prod（backend/frontend），`include_probes=true` 才列探针。
+
+## 侦查纪律：不要拿部署任务当 shell
+
+以前最容易犯的错：为了看一眼目录、发一个 `curl`、核对一个环境变量键名，
+就 `ops_deploy_job_create` 建一个 `tmp-*` / `zops-*-verify` 任务。结果面板「部署」
+页堆出一排「没有对应容器」的记录，`/opt/docker-apps/` 里也留下一堆空目录。
+
+**下面这些事都有专门的只读工具，不要再建任务：**
+
+| 想干什么 | 用什么 |
+|---|---|
+| 看部署目录里有哪些文件 | `ops_deploy_job_files` |
+| 读 compose / Dockerfile / 脚本 | `ops_deploy_job_read_file` |
+| 核对 `.env` 有哪些键（不要值） | `ops_deploy_job_read_file` + `keys_only=true` |
+| 探 `127.0.0.1:<端口>/health`、域名、容器互通 | `ops_http_probe` |
+| 核对容器环境变量键名、网络、挂载 | `ops_container_inspect` |
+| 看谁占了端口 | `ops_port_list` |
+
+部署任务只用于**要长期存在、需要反复部署的服务**。真的一次性任务跑完，
+用 `ops_deploy_job_delete`（`purge=true`）把记录和目录一起收掉 —— 不要留给用户扫。
 | `ops_app_list` | 应用市场里的内置应用（镜像、默认端口、要填的环境变量、数据卷、是否已装） | read |
 | `ops_app_plan` | 渲染安装方案 + **部署前检查**（compose 预览、脚本、数据目录、端口/内网/重名的阻塞项与冲突项），不改任何东西 | read |
 | `ops_app_install` | 一键部署一个内置应用（写 compose、起容器）；有阻塞项时会被拒 | **write** |
@@ -199,6 +240,8 @@ author: Zenceglow
 
 ## 不要做的事
 
+- 不要为了侦查（看文件、curl 探活、看容器配置）新建部署任务 —— 用上面那组只读工具。
+- 一次性任务用完不删，或只删记录不删目录；收尾用 `ops_deploy_job_delete` 的 `purge=true`。
 - 不要在未经确认时停止或重启容器、改 Caddyfile、跑定时任务。
 - 不要用 `ops_caddyfile_put` 做"顺手的小修改"——它是整体替换，用完整原文改。
 - 不要把 token 明文写进代码、日志或聊天记录里；它只在面板创建时显示一次。

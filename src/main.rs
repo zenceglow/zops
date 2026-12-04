@@ -197,6 +197,10 @@ async fn async_main() {
         deploy_jobs.clone(),
         containers.clone(),
     ));
+    let release = Arc::new(crate::service::release::ReleaseService::new(
+        db.clone(),
+        deploy_jobs.clone(),
+    ));
 
     let state = Arc::new(AppState {
         analytics,
@@ -208,6 +212,7 @@ async fn async_main() {
         deploy: Arc::new(DeployService::new(db.clone(), cfg.deploy_dir.clone())),
         deploy_jobs,
         app_market,
+        release,
         files: Arc::new(FilesService::new(db.clone(), cfg.data_dir.clone())),
         gateway: Arc::new(GatewayService::new(caddy.clone())),
         install_jobs: Arc::new(InstallJobService::new()),

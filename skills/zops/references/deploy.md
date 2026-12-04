@@ -311,6 +311,10 @@ echo "冒烟通过"
 
 ## 六、几条别踩的
 
+- **别拿部署任务当 shell**：看目录用 `ops_deploy_job_files`，读文件用
+  `ops_deploy_job_read_file`，探活用 `ops_http_probe`，看容器配置用
+  `ops_container_inspect`。一次性任务跑完用 `ops_deploy_job_delete`（`purge=true`）
+  把记录和目录都收掉。
 - **别把私有仓库 clone 上服务器**（铁律 2.1）：源码落在机器上就是泄漏面。开源且
   轻量的项目可以直接 clone；私有项目一律本地构建、只传产物。
 - **别在服务器上编译**（铁律 2.2）：`cargo build` / `go build` / `npm run build` /

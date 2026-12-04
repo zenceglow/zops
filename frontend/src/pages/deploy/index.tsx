@@ -108,7 +108,7 @@ export default function DeployPage() {
   const [adoptTarget, setAdoptTarget] = useState<{ name: string } | null>(null);
   /** 服务可能很多，靠眼里在窄栏里找是不行的。 */
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<'all' | 'running' | 'stopped' | 'unmanaged'>('all');
+  const [filter, setFilter] = useState<'all' | 'running' | 'stopped' | 'unmanaged' | 'orphan'>('all');
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [newNote, setNewNote] = useState('');
@@ -119,6 +119,8 @@ export default function DeployPage() {
 
   const [script, setScript] = useState('');
   const [savingScript, setSavingScript] = useState(false);
+  /** 删任务时是否连部署目录一起删。默认不勾：目录里可能是用户还要用的产物。 */
+  const [purgeDir, setPurgeDir] = useState(false);
   /** 三步向导当前在第几步。一次只做一件事，别把三步堆在一屏里让人自己找顺序。 */
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
@@ -180,6 +182,9 @@ export default function DeployPage() {
           return a.service !== undefined && a.service.state !== 'running';
         case 'unmanaged':
           return !a.job;
+        case 'orphan':
+          // 有任务记录、但没有同名容器：一次性任务留下的「幽灵」行。
+          return !!a.job && !a.service;
         default:
           return true;
       }
@@ -319,12 +324,14 @@ export default function DeployPage() {
 
   const onDeleteJob = async () => {
     if (!selected) return;
-    if (!window.confirm(t('deploy.confirm_delete', { name: selected.name }))) return;
+    const confirmKey = purgeDir ? 'deploy.confirm_delete_purge' : 'deploy.confirm_delete';
+    if (!window.confirm(t(confirmKey, { name: selected.name }))) return;
     try {
-      await deleteJob(selected.id);
+      await deleteJob(selected.id, purgeDir);
       setSelectedId(null);
+      setPurgeDir(false);
       await refresh();
-      toast.success(t('deploy.deleted'));
+      toast.success(t(purgeDir ? 'deploy.deleted_purge' : 'deploy.deleted'));
     } catch (e) {
       toast.error(String((e as Error).message));
     }
@@ -380,6 +387,7 @@ export default function DeployPage() {
                 { id: 'running', label: t('deploy.state_running') },
                 { id: 'stopped', label: t('deploy.state_stopped') },
                 { id: 'unmanaged', label: t('deploy.filter_unmanaged') },
+                { id: 'orphan', label: t('deploy.filter_orphan') },
               ] as { id: typeof filter; label: string }[]
             ).map((f) => (
               <Button
@@ -510,6 +518,15 @@ export default function DeployPage() {
                       {t('deploy.delete_app')}
                     </Button>
                   </div>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      className="size-3.5 rounded accent-primary"
+                      checked={purgeDir}
+                      onChange={(e) => setPurgeDir(e.target.checked)}
+                    />
+                    {t('deploy.purge_dir')}
+                  </label>
                   {selected.note && (
                     <p className="text-xs text-muted-foreground">{selected.note}</p>
                   )}

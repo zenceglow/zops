@@ -916,6 +916,83 @@ impl DockerClient {
         Ok(lines)
     }
 
+    /// 容器详情。只给排障需要的那些字段，**不返回环境变量的值** ——
+    /// agent 要的通常是「有哪些键」（核对配置名改没改），把值原样回给它
+    /// 等于把凭据抄进对话记录和审计日志。
+    pub async fn inspect(&self, id: &str) -> Result<serde_json::Value, AppError> {
+        let info = self
+            .docker()?
+            .inspect_container(id, None::<InspectContainerOptions>)
+            .await
+            .map_err(|e| AppError::not_found(format!("容器不存在或无法读取：{e}")))?;
+
+        let config = info.config.as_ref();
+        let env_keys: Vec<String> = config
+            .and_then(|c| c.env.as_ref())
+            .map(|env| {
+                env.iter()
+                    .map(|item| {
+                        item.split_once('=')
+                            .map(|(key, _)| key.to_string())
+                            .unwrap_or_else(|| item.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let label_keys: Vec<String> = config
+            .and_then(|c| c.labels.as_ref())
+            .map(|labels| labels.keys().cloned().collect())
+            .unwrap_or_default();
+
+        let state = info.state.as_ref();
+        let host = info.host_config.as_ref();
+        let network = info.network_settings.as_ref();
+
+        let mounts: Vec<serde_json::Value> = info
+            .mounts
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "source": m.source,
+                    "destination": m.destination,
+                    "mode": m.mode,
+                    "rw": m.rw,
+                })
+            })
+            .collect();
+
+        Ok(serde_json::json!({
+            "id": info.id.as_deref().map(|id| short_id(id)),
+            "name": info.name.as_deref().map(|n| n.trim_start_matches('/')),
+            "image": config.and_then(|c| c.image.clone()),
+            "state": state.and_then(|s| s.status.as_ref()).map(|s| format!("{s:?}").to_lowercase()),
+            "running": state.and_then(|s| s.running),
+            "started_at": state.and_then(|s| s.started_at.clone()),
+            "finished_at": state.and_then(|s| s.finished_at.clone()),
+            "exit_code": state.and_then(|s| s.exit_code),
+            "health": state
+                .and_then(|s| s.health.as_ref())
+                .and_then(|h| h.status.as_ref())
+                .map(|s| format!("{s:?}").to_lowercase()),
+            "restart_policy": host
+                .and_then(|h| h.restart_policy.as_ref())
+                .and_then(|r| r.name.as_ref())
+                .map(|n| format!("{n:?}").to_lowercase()),
+            "networks": network
+                .and_then(|n| n.networks.as_ref())
+                .map(|m| m.keys().cloned().collect::<Vec<_>>()),
+            "ports": network
+                .and_then(|n| n.ports.as_ref())
+                .map(|m| m.keys().cloned().collect::<Vec<_>>()),
+            "mounts": mounts,
+            "env_keys": env_keys,
+            "labels": label_keys,
+            "note": "只返回环境变量键名，不返回值；需要值请用户在面板里自己看",
+        }))
+    }
+
     /// 删一个镜像。
     ///
     /// 走 CLI 而不是 bollard：删不掉的时候 dockerd 会明确说"被某个容器用着"，

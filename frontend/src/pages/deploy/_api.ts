@@ -26,6 +26,10 @@ export type DeployJob = {
   status: string;
   actor: string;
   actor_kind: string;
+  /** backend | frontend | oneshot | probe */
+  kind?: string;
+  /** oneshot/probe 存活小时数 */
+  ttl_h?: number | null;
   /** 发起请求的来源 IP（服务端看到的）。老记录为空。 */
   actor_ip: string;
   dir: string;
@@ -101,8 +105,8 @@ export async function createJob(
   return res.data;
 }
 
-export async function deleteJob(id: string): Promise<void> {
-  const res = await del('/deploy/job', { id });
+export async function deleteJob(id: string, purge = false): Promise<void> {
+  const res = await del('/deploy/job', { id, purge: purge ? 'true' : undefined });
   if (!res.success) throw new Error(res.message || i18n.t('deploy.err_delete'));
 }
 

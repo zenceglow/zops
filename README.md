@@ -68,7 +68,7 @@ near production:
 |---|---|---|
 | Primary user | a human clicking forms | a human **and** an agent |
 | Agent access | SSH key / ad-hoc API | standard MCP endpoint + installable skill pack |
-| What the agent can see | nothing | 34 typed tools (load, containers, ports, logs, Caddy…) |
+| What the agent can see | nothing | 39 typed tools (load, containers, ports, logs, Caddy…) |
 | Destructive ops | whatever the shell allows | flagged tools, agent is told to confirm first |
 | Blast radius of a bad edit | unclear | sites are marked blocks; config is validated before save |
 | Audit | a log file | who / from where / what / result, in SQLite |
@@ -116,7 +116,7 @@ http_headers = { Authorization = "Bearer ops_xxxxxxxx" }
 ```
 
 The same page gives you a one-liner that installs the **skill pack** into the
-agent's skill directory — that is the difference between "the agent has 34 tools"
+agent's skill directory — that is the difference between "the agent has 39 tools"
 and "the agent knows what to do with them".
 
 ```text

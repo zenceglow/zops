@@ -186,6 +186,13 @@ enum ToolId {
     DeployJobPutFile,
     DeployJobRun,
     DeployJobLog,
+    DeployJobFiles,
+    DeployJobReadFile,
+    DeployJobDelete,
+    ContainerInspect,
+    HttpProbe,
+    ReleaseValidate,
+    ProbeGc,
     AppList,
     AppPlan,
     AppInstall,
@@ -208,6 +215,19 @@ struct ToolDef {
 /// 的就是只读。
 fn tool_level(t: &ToolDef) -> &'static str {
     if t.permission.is_empty() {
+        return "read";
+    }
+    // 有几个只读工具的命名落不进下面那组后缀（`_files` / `_read_file` /
+    // `_inspect` / `_probe`），单独点名，别把读操作在 tools/list 里标成 write。
+    // 不能简单地把 `_file` 加进后缀：`ops_deploy_job_put_file` 是写操作。
+    if matches!(
+        t.name,
+        "ops_deploy_job_files"
+            | "ops_deploy_job_read_file"
+            | "ops_container_inspect"
+            | "ops_http_probe"
+            | "release_validate"
+    ) {
         return "read";
     }
     // `_plan` 也在只读这一档：体检和方案生成都是"只算不写"，落文件、起容器是后面
@@ -355,6 +375,13 @@ fn tool_catalog() -> Vec<ToolDef> {
             id: ToolId::ContainerLogs,
         },
         ToolDef {
+            name: "ops_container_inspect",
+            description: "只读：容器详情 —— 镜像、状态、退出码、健康检查、重启策略、网络、端口、挂载、环境变量**键名**（值不返回，凭据不会进对话）。要核对容器里配了哪些变量、连了哪个网络、挂了什么卷，用这个，不要为 `docker inspect` 起临时容器。",
+            permission: OPS_SERVICE_READ,
+            schema: container_schema,
+            id: ToolId::ContainerInspect,
+        },
+        ToolDef {
             name: "ops_gateway_status",
             description: "Caddy 网关状态（是否在跑、版本、配置文件路径）。",
             permission: OPS_GATEWAY_READ,
@@ -468,6 +495,25 @@ fn tool_catalog() -> Vec<ToolDef> {
             id: ToolId::PortList,
         },
         ToolDef {
+            name: "ops_http_probe",
+            description: "只读：从**服务器本机**发一个 HTTP GET/HEAD（默认 5 秒超时、最多回 64KB）。验证 127.0.0.1:<端口>/health、域名解析、容器间连通都用它 —— 不要为了发一个 curl 去建临时部署任务。只允许 http/https，不接受其它协议。",
+            permission: OPS_SYSTEM_READ,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "完整 URL，例如 http://127.0.0.1:8100/health" },
+                        "method": { "type": "string", "description": "GET（默认）或 HEAD" },
+                        "timeout_ms": { "type": "integer", "description": "超时毫秒，默认 5000，上限 15000" },
+                        "max_bytes": { "type": "integer", "description": "最多读多少字节正文，默认 65536，上限 262144" }
+                    },
+                    "required": ["url"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::HttpProbe,
+        },
+        ToolDef {
             name: "ops_notify_channel_list",
             description: "已配置的通知渠道（飞书 / 钉钉 / 企业微信 / Slack 等）及其订阅的事件。",
             permission: OPS_NOTIFY_MANAGE,
@@ -519,9 +565,17 @@ fn tool_catalog() -> Vec<ToolDef> {
         // 同一批记录，agent 照这个顺序来：create → put_file → put_script → run → log。
         ToolDef {
             name: "ops_deploy_job_list",
-            description: "列部署任务：服务名、部署目录、状态、绑定的容器、最近一次结果。",
+            description: "列部署任务：服务名、目录、状态、绑定容器、最近结果。默认只列 prod（backend/frontend）；include_probes=true 才列 oneshot/probe 探针。",
             permission: OPS_SYSTEM_READ,
-            schema: empty_schema,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "include_probes": { "type": "boolean", "description": "默认 false，只列 prod" }
+                    },
+                    "additionalProperties": false
+                })
+            },
             id: ToolId::DeployJobList,
         },
         ToolDef {
@@ -542,17 +596,17 @@ fn tool_catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "ops_deploy_job_create",
-            description: "建一个部署任务：创建 /opt/docker-apps/<name>/ 并**按规范写好骨架**——docker-compose.yml（网络 local、restart always、TZ、日志轮转；backend 发布一个宿主端口，frontend 不发布）、Dockerfile、deploy.sh（同时落库成这个任务的脚本）。目录里已有的文件不会覆盖。kind 传 backend（默认）或 frontend；port 留空会自动挑一个空着的（8000-9999）。",
+            description: "建部署任务。kind=backend（默认）/frontend 建长期服务骨架（compose/Dockerfile/deploy.sh）；kind=oneshot/probe 只跑 shell、不起容器、不占端口，名字强制 tmp-/probe- 前缀，带 ttl_h（oneshot 默认 24h，probe 默认 1h）。⚠️ 一次性侦查不要建任务：查端口/健康用 ops_http_probe，看容器用 ops_container_inspect，看部署目录用 ops_deploy_job_files / _read_file。",
             permission: OPS_DEPLOY,
             schema: || {
                 json!({
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": "服务名，同时是目录名和容器名；只能用 a-z 0-9 - _" },
-                "note": { "type": "string", "description": "这次部署是干什么的，一句话" }
-                        ,
-                        "kind": { "type": "string", "description": "frontend（静态站，不发布宿主端口）或 backend（发布一个宿主端口），默认 backend" },
-                        "port": { "type": "integer", "description": "后端要发布的宿主端口；留空会自动从 8000-9999 里挑一个空着的" }
+                        "note": { "type": "string", "description": "这次部署是干什么的，一句话" },
+                        "kind": { "type": "string", "description": "backend（默认）| frontend | oneshot | probe" },
+                        "port": { "type": "integer", "description": "后端要发布的宿主端口；留空自动从 8000-9999 挑空着的" },
+                        "ttl_h": { "type": "integer", "description": "oneshot/probe 存活小时数，留空用默认" }
                     },
                     "required": ["name"],
                     "additionalProperties": false
@@ -625,6 +679,91 @@ fn tool_catalog() -> Vec<ToolDef> {
                 })
             },
             id: ToolId::DeployJobLog,
+        },
+        ToolDef {
+            name: "ops_deploy_job_files",
+            description: "只读：列部署目录里的文件（相对路径、大小、是否目录、修改时间）。侦查用 —— 看一眼目录里有什么，不要为了这个新建部署任务。",
+            permission: OPS_SYSTEM_READ,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": { "name": { "type": "string", "description": "服务名" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::DeployJobFiles,
+        },
+        ToolDef {
+            name: "ops_deploy_job_read_file",
+            description: "只读：读部署目录里的一个文本文件（compose、Dockerfile、.env、脚本）。默认最多 64KB，二进制拒绝。keys_only=true 时按 .env 处理，只回键名、值打码 —— 核对配置键名用这个，不要读凭据值。",
+            permission: OPS_SYSTEM_READ,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "服务名" },
+                        "path": { "type": "string", "description": "部署目录内的相对路径，例如 docker-compose.yml" },
+                        "max_bytes": { "type": "integer", "description": "最多读多少字节，默认 65536，上限 262144" },
+                        "keys_only": { "type": "boolean", "description": "true = 只留键名、值打码（读 .env 时用）" }
+                    },
+                    "required": ["name", "path"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::DeployJobReadFile,
+        },
+        ToolDef {
+            name: "ops_deploy_job_delete",
+            description: "删一个部署任务。purge=true 时连 /opt/docker-apps/<name>/ 目录一起删 —— 一次性任务（tmp-*、zops-*-verify）的收尾就用它，别让记录和目录都留在机器上。容器还在运行时拒绝删除。",
+            permission: OPS_DEPLOY,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "服务名" },
+                        "purge": { "type": "boolean", "description": "true = 连部署目录一起删；默认 false 只删记录" }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::DeployJobDelete,
+        },
+        ToolDef {
+            name: "release_validate",
+            description: "发布前校验（只读，不落文件）：产品是否登记、命名、端口占用、compose 契约（local 网络/restart/日志 50m×10/时区/APP_ENV=prod/ZG_<PRODUCT>__* 前缀/healthcheck）、Dockerfile 仅 COPY 二进制且 base=debian:bookworm-slim、目录无源码、二进制为 Linux GNU ELF。返回 checks[].level(ok|warn|block) 与 ready。",
+            permission: OPS_SYSTEM_READ,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "product": { "type": "string", "description": "登记表 product，如 main / fms" },
+                        "name": { "type": "string", "description": "服务名，默认 zenceglow-<product>-server" },
+                        "compose": { "type": "string", "description": "完整 compose（可选，缺省读目录内）" },
+                        "dockerfile": { "type": "string", "description": "完整 Dockerfile（可选）" }
+                    },
+                    "required": ["product", "name"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::ReleaseValidate,
+        },
+        ToolDef {
+            name: "probe_gc",
+            description: "清理过期的 oneshot/probe 任务（按 ttl_h）。只删记录，purge 语义另走 job_delete。dry_run 默认 true 只列不删。",
+            permission: OPS_DEPLOY,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "older_than_h": { "type": "integer", "description": "只清理早于 N 小时前的，默认 24" },
+                        "dry_run": { "type": "boolean", "description": "只列不删，默认 true" }
+                    },
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::ProbeGc,
         },
         // ── 应用市场 ──
         //
@@ -744,6 +883,87 @@ fn storage_summary(state: &AppState) -> Value {
     }
 }
 
+/// 从宿主机发一个 HTTP 探测。
+///
+/// 不给 shell，只给「发一个 GET/HEAD」这一种动作：agent 要的九成是
+/// `curl 127.0.0.1:<port>/health`。把它做成有超时、有大小上限的类型化工具，
+/// 比开一个通用的 `ops_host_exec` 安全得多，也省得它为了探活去建临时部署任务。
+async fn http_probe(args: &Value) -> Result<Value, AppError> {
+    let url = require_str(args, "url").map_err(AppError::bad_request)?;
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(AppError::bad_request("只支持 http:// 或 https://"));
+    }
+    let method = args
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_uppercase();
+    if method != "GET" && method != "HEAD" {
+        return Err(AppError::bad_request("method 只能是 GET 或 HEAD"));
+    }
+    let timeout_ms = opt_usize(args, "timeout_ms", 5000).clamp(500, 15_000);
+    let max_bytes = opt_usize(args, "max_bytes", 64 * 1024).min(256 * 1024);
+
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+
+        let started = std::time::Instant::now();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_millis(timeout_ms as u64))
+            .redirect(reqwest::redirect::Policy::limited(3))
+            .build()
+            .map_err(|e| AppError::internal(format!("创建 HTTP 客户端失败：{e}")))?;
+        let request = if method == "HEAD" {
+            client.head(&url)
+        } else {
+            client.get(&url)
+        };
+        let response = request
+            .send()
+            .map_err(|e| AppError::bad_request(format!("请求失败：{e}")))?;
+
+        let status = response.status();
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_type = header("content-type");
+        let server = header("server");
+        let location = header("location");
+
+        let mut body = String::new();
+        let mut truncated = false;
+        if method != "HEAD" {
+            let mut buf = Vec::new();
+            response
+                .take((max_bytes + 1) as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| AppError::internal(format!("读取响应失败：{e}")))?;
+            truncated = buf.len() > max_bytes;
+            buf.truncate(max_bytes);
+            body = String::from_utf8_lossy(&buf).to_string();
+        }
+
+        Ok(json!({
+            "url": url,
+            "method": method,
+            "status": status.as_u16(),
+            "ok": status.is_success(),
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "content_type": content_type,
+            "server": server,
+            "location": location,
+            "body": body,
+            "truncated": truncated,
+        }))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("探测任务没能启动：{e}")))?
+}
+
 async fn call_tool(
     state: &AppState,
     principal: &Principal,
@@ -810,6 +1030,10 @@ async fn call_tool(
             let tail = opt_usize(args, "tail", 100).min(5000);
             state.containers.logs(&id, tail).await
         }
+        ToolId::ContainerInspect => {
+            let id = require_str(args, "id").map_err(AppError::bad_request)?;
+            state.containers.inspect(&id).await
+        }
         ToolId::GatewayStatus => {
             Ok(serde_json::to_value(state.gateway.status()).unwrap_or(Value::Null))
         }
@@ -865,6 +1089,7 @@ async fn call_tool(
                 "suggested": crate::infrastructure::system::suggest_free(&used, 8000, 9999, 8),
             }))
         }
+        ToolId::HttpProbe => http_probe(args).await,
         ToolId::NotifyChannels => Ok(json!({ "channels": state.notify.list()? })),
         ToolId::NotifySend => {
             let event = require_str(args, "event").map_err(AppError::bad_request)?;
@@ -887,7 +1112,14 @@ async fn call_tool(
         }
         // ── 部署任务通道 ──
         ToolId::DeployJobList => {
-            Ok(json!({ "jobs": state.deploy_jobs.list()? }))
+            // release contract：默认只列 prod，include_probes=true 才列探针。
+            let include_probes = args.get("include_probes").and_then(Value::as_bool).unwrap_or(false);
+            let jobs = if include_probes {
+                state.deploy_jobs.list()?
+            } else {
+                state.deploy_jobs.list_prod()?
+            };
+            Ok(json!({ "jobs": jobs }))
         }
         ToolId::DeployJobGet => {
             let name = require_str(args, "name").map_err(AppError::bad_request)?;
@@ -903,9 +1135,10 @@ async fn call_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("backend");
             let port = args.get("port").and_then(Value::as_u64).map(|p| p as u16);
+            let ttl_h = args.get("ttl_h").and_then(Value::as_i64);
             let (actor, actor_kind) = principal_actor(state, principal);
             let job = state.deploy_jobs.create(
-                &name, note, "agent", &actor, actor_kind, ip, kind, port,
+                &name, note, "agent", &actor, actor_kind, ip, kind, port, ttl_h,
             )?;
             Ok(json!({ "job": job }))
         }
@@ -940,6 +1173,76 @@ async fn call_tool(
             let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
             Ok(serde_json::to_value(state.deploy_jobs.run_log(&run_id, offset).await?)
                 .unwrap_or(Value::Null))
+        }
+        ToolId::DeployJobFiles => {
+            let name = require_str(args, "name").map_err(AppError::bad_request)?;
+            let job = state.deploy_jobs.get_by_ref(&name)?;
+            Ok(json!({
+                "name": job.name,
+                "dir": job.dir,
+                "files": state.deploy_jobs.list_files(&job)?,
+            }))
+        }
+        ToolId::DeployJobReadFile => {
+            let name = require_str(args, "name").map_err(AppError::bad_request)?;
+            let path = require_str(args, "path").map_err(AppError::bad_request)?;
+            let max = opt_usize(args, "max_bytes", 64 * 1024).min(256 * 1024);
+            // 没显式给 keys_only 时，对 `.env` 系列默认打码 —— 安全的那个选项
+            // 应该是默认值，而不是需要 agent 记得打开的开关。
+            let keys_only = args.get("keys_only").and_then(Value::as_bool).unwrap_or_else(|| {
+                path.rsplit('/')
+                    .next()
+                    .map(|f| f.starts_with(".env") || f.ends_with(".env"))
+                    .unwrap_or(false)
+            });
+            let job = state.deploy_jobs.get_by_ref(&name)?;
+            Ok(serde_json::to_value(
+                state.deploy_jobs.read_file(&job, &path, max, keys_only)?,
+            )
+            .unwrap_or(Value::Null))
+        }
+        ToolId::DeployJobDelete => {
+            let name = require_str(args, "name").map_err(AppError::bad_request)?;
+            let purge = args.get("purge").and_then(Value::as_bool).unwrap_or(false);
+            let job = state.deploy_jobs.get_by_ref(&name)?;
+            // 容器还在跑就先别动：删了记录/目录，容器会变成没人认领的孤儿。
+            if let Ok(list) = state.containers.list().await {
+                if let Some(c) = list
+                    .containers
+                    .iter()
+                    .find(|c| c.name == job.name && c.state == "running")
+                {
+                    return Err(AppError::bad_request(format!(
+                        "容器 {} 还在运行，先停掉再删任务",
+                        c.name
+                    )));
+                }
+            }
+            let (name, purged) = state.deploy_jobs.delete_with(&job.id, purge)?;
+            Ok(json!({ "ok": true, "name": name, "purged_dir": purged }))
+        }
+        ToolId::ReleaseValidate => {
+            let product = require_str(args, "product").map_err(AppError::bad_request)?;
+            let name = require_str(args, "name").map_err(AppError::bad_request)?;
+            let compose = args.get("compose").and_then(Value::as_str);
+            let dockerfile = args.get("dockerfile").and_then(Value::as_str);
+            Ok(serde_json::to_value(
+                state.release.validate(&product, &name, compose, dockerfile)?,
+            )
+            .unwrap_or(Value::Null))
+        }
+        ToolId::ProbeGc => {
+            let older_than_h = args
+                .get("older_than_h")
+                .and_then(Value::as_i64)
+                .unwrap_or(24);
+            let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(true);
+            let matched = state.deploy_jobs.probe_gc(older_than_h, dry_run)?;
+            Ok(json!({
+                "matched": matched,
+                "deleted": if dry_run { 0 } else { matched.len() },
+                "dry_run": dry_run,
+            }))
         }
         ToolId::AppList => Ok(json!({ "apps": state.app_market.list()? })),
         ToolId::AppPlan => {

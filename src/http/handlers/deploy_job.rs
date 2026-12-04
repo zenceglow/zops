@@ -30,6 +30,10 @@ pub struct IdQuery {
     pub id: String,
     #[serde(default)]
     pub limit: Option<i64>,
+    /// 删任务时连部署目录一起删。面板上默认不勾（目录里可能是要留的产物），
+    /// 清理一次性任务时才用。
+    #[serde(default)]
+    pub purge: bool,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +83,7 @@ async fn create(
         &ip,
         body.kind.as_deref().unwrap_or("backend"),
         body.port,
+        body.ttl_h,
     )?;
     Ok(Json(ApiResponse::ok(job)))
 }
@@ -99,7 +104,22 @@ async fn delete_one(
 ) -> Result<Json<ApiResponse<()>>, AppError> {
     require_perm(&user, OPS_DEPLOY)?;
     let job = state.deploy_jobs.get_by_ref(&q.id)?;
-    state.deploy_jobs.delete(&job.id)?;
+    if q.purge {
+        // 容器还在跑时删目录，容器会变成没人认领的孤儿。先让用户停容器。
+        if let Ok(list) = state.containers.list().await {
+            if let Some(c) = list
+                .containers
+                .iter()
+                .find(|c| c.name == job.name && c.state == "running")
+            {
+                return Err(AppError::bad_request(format!(
+                    "容器 {} 还在运行，先停掉再删",
+                    c.name
+                )));
+            }
+        }
+    }
+    state.deploy_jobs.delete_with(&job.id, q.purge)?;
     Ok(Json(ApiResponse::<()>::ok_empty()))
 }
 

@@ -16,6 +16,7 @@ pub mod install_job;
 pub mod logs;
 pub mod member;
 pub mod notify;
+pub mod release;
 pub mod selfupdate;
 pub mod security;
 pub mod setup;

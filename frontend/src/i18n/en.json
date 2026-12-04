@@ -1095,6 +1095,9 @@
     "running": "Deploying…",
     "confirm_run": "Run the deploy script in {{dir}}?",
     "confirm_delete": "Delete “{{name}}”? The directory and artifacts stay on the server.",
+    "confirm_delete_purge": "Delete “{{name}}”? The deploy directory and everything in it will be removed. This cannot be undone.",
+    "purge_dir": "Also delete the deploy directory (cannot be undone)",
+    "deleted_purge": "Record and directory deleted",
     "records": "Deploy history",
     "no_records": "No runs yet.",
     "never_deployed": "never deployed",
@@ -1137,6 +1140,7 @@
     "search": "Search name / image",
     "filter_all": "All",
     "filter_unmanaged": "Unmanaged",
+    "filter_orphan": "No container",
     "no_match": "No matching service",
     "count": "{{total}} services · {{managed}} managed",
     "managed": "managed",
@@ -1239,7 +1243,12 @@
     "ops_deploy_job_log": "Incrementally read a deploy run's log. Pass the previous offset to continue; finished=true means it is done.",
     "ops_app_list": "Built-in apps you can deploy in one click (MySQL / PostgreSQL / Redis / MinIO): image, default ports, the environment variables to fill in (which are required, minimum password length), volumes, and whether it is already installed. Read this before inventing parameters.",
     "ops_app_plan": "Build an install plan without changing anything: the rendered docker-compose.yml (passwords masked), the deploy script, the data directories, and warnings about taken ports or a missing network. Read-only — show this compose to the user before installing.",
-    "ops_app_install": "Deploy a built-in app in one click: write the compose and its data directories, create the deploy job, run docker compose up -d. Takes ports, writes files, starts containers — confirm with the user first and run ops_app_plan first. Returns a run_id for ops_deploy_job_log."
+    "ops_app_install": "Deploy a built-in app in one click: write the compose and its data directories, create the deploy job, run docker compose up -d. Takes ports, writes files, starts containers — confirm with the user first and run ops_app_plan first. Returns a run_id for ops_deploy_job_log.",
+    "ops_container_inspect": "Read-only container detail — image, state, exit code, health, restart policy, networks, ports, mounts, and environment variable **names** (values are never returned, so credentials stay out of the chat). Use this for docker-inspect questions instead of spinning up a temporary container.",
+    "ops_http_probe": "Read-only HTTP GET/HEAD **from the host** (default 5s timeout, 64KB cap). Check 127.0.0.1:<port>/health, DNS, or container reachability with this — do not create a temporary deploy job just to run curl.",
+    "ops_deploy_job_files": "Read-only: list files in the deploy directory (relative path, size, directory flag, mtime). Reconnaissance only — do not create a job just to look inside.",
+    "ops_deploy_job_read_file": "Read-only: read a text file inside the deploy directory (compose, Dockerfile, .env, scripts). 64KB cap by default; binaries rejected. keys_only=true keeps keys and masks values — use it for .env.",
+    "ops_deploy_job_delete": "Delete a deploy job. purge=true also removes /opt/docker-apps/<name>/ — the right way to finish a one-off job, leaving neither the record nor the directory behind. Refused while its container is running."
   },
   "analytics": {
     "title": "Traffic analytics",

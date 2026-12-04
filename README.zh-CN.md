@@ -65,7 +65,7 @@ ZOPS 从另一头设计：面板是**唯一**的入口 —— 你的入口，也
 |---|---|---|
 | 主要使用者 | 点表单的人 | 人 **和** agent |
 | Agent 怎么进来 | SSH key / 零散接口 | 标准 MCP 端点 + 可安装的技能包 |
-| Agent 自己能看什么 | 什么都不知道 | 34 个有类型的工具（负载、容器、端口、日志、Caddy…） |
+| Agent 自己能看什么 | 什么都不知道 | 39 个有类型的工具（负载、容器、端口、日志、Caddy…） |
 | 破坏性操作 | 有 shell 权限就能干 | 工具自带「会改服务器」标记，技能要求先向你确认 |
 | 改错配置的爆炸半径 | 说不清 | 站点分块标记；保存前先校验 |
 | 审计 | 日志文件 | 谁、从哪来、做了什么、成没成，全进 SQLite |
@@ -108,8 +108,8 @@ url = "https://ops.example.com/api/ops/mcp"
 http_headers = { Authorization = "Bearer ops_xxxxxxxx" }
 ```
 
-同一个页面还会给出把**技能包**装进 agent 技能目录的命令 —— 那是"agent 拿到 34 个
-工具"和"agent 知道该怎么用这 34 个工具"之间的差别。
+同一个页面还会给出把**技能包**装进 agent 技能目录的命令 —— 那是"agent 拿到 39 个
+工具"和"agent 知道该怎么用这 39 个工具"之间的差别。
 
 ```text
 panel       ops_panel_info            ops_system_overview
