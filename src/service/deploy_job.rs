@@ -140,6 +140,7 @@ impl DeployJobService {
             status: row.status,
             actor: row.actor,
             actor_kind: row.actor_kind,
+            actor_ip: row.actor_ip,
             container_name: row.container_name,
             container_id: row.container_id,
             last_run_at: row.last_run_at,
@@ -164,6 +165,7 @@ impl DeployJobService {
         source: &str,
         actor: &str,
         actor_kind: &str,
+        actor_ip: &str,
         kind: &str,
         port: Option<u16>,
     ) -> Result<DeployJob, AppError> {
@@ -181,7 +183,9 @@ impl DeployJobService {
             ("Dockerfile", dockerfile(name, frontend, port)),
             ("deploy.sh", script.clone()),
         ];
-        self.persist(name, note, source, actor, actor_kind, &files, &script)
+        self.persist(
+            name, note, source, actor, actor_kind, actor_ip, &files, &script,
+        )
     }
 
     /// 按**给定的** compose 与脚本建任务，跳过骨架。
@@ -200,11 +204,14 @@ impl DeployJobService {
         source: &str,
         actor: &str,
         actor_kind: &str,
+        actor_ip: &str,
         files: &[(&str, String)],
         script: &str,
     ) -> Result<DeployJob, AppError> {
         let name = self.check_name(name)?;
-        self.persist(name, note, source, actor, actor_kind, files, script)
+        self.persist(
+            name, note, source, actor, actor_kind, actor_ip, files, script,
+        )
     }
 
     /// 名字既是目录名又是容器名，所以字符集就是一道安全边界。
@@ -234,6 +241,7 @@ impl DeployJobService {
         source: &str,
         actor: &str,
         actor_kind: &str,
+        actor_ip: &str,
         files: &[(&str, String)],
         script: &str,
     ) -> Result<DeployJob, AppError> {
@@ -259,7 +267,9 @@ impl DeployJobService {
 
         let id = uuid::Uuid::new_v4().to_string();
         self.db
-            .create_deploy_job(&id, name, note.trim(), source, actor, actor_kind)
+            .create_deploy_job(
+                &id, name, note.trim(), source, actor, actor_kind, actor_ip,
+            )
             .map_err(AppError::from)?;
         // 脚本直接落库：面板第 2 步、agent 的 put_script 都从这儿起步。
         self.db.save_deploy_script(&id, &script).map_err(AppError::from)?;
@@ -691,10 +701,18 @@ fn build_deploy_notice(
     container: Option<&(String, String)>,
 ) -> (String, String) {
     let ok = status == STATUS_SUCCESS;
+    // actor 是**服务端记的**令牌名/用户名，不是 agent 自报的称呼。但令牌名是人起的，
+    // 起错了就会误导（令牌叫 Cursor，实际是别的客户端在用），所以把来源 IP 一起给出来：
+    // 名字可以起错，IP 能复核。
     let who = match actor_kind {
-        "agent" => format!("Agent（{actor}）"),
+        "agent" => format!("Agent · 令牌「{actor}」"),
         "user" => format!("人（{actor}）"),
         other => format!("{other}（{actor}）"),
+    };
+    let ip_line = if job.actor_ip.is_empty() {
+        "来源 IP：—（老记录没存）".to_string()
+    } else {
+        format!("来源 IP：{}", job.actor_ip)
     };
     let title = format!(
         "{} 部署{} · {}",
@@ -712,11 +730,12 @@ fn build_deploy_notice(
         None => "容器：没有同名/同镜像的容器在运行".to_string(),
     };
     let text = format!(
-        "服务：{}\n环境：{}\n语言：{}\n操作者：{}\n耗时：{:.1}s\n退出码：{}\n{}\n目录：{}",
+        "服务：{}\n环境：{}\n语言：{}\n操作者：{}\n{}\n耗时：{:.1}s\n退出码：{}\n{}\n目录：{}",
         job.name,
         env_label(),
         detect_stack(dir),
         who,
+        ip_line,
         duration_ms as f64 / 1000.0,
         code,
         container_line,
@@ -987,7 +1006,7 @@ mod tests {
         let svc = DeployJobService::new(db, root.clone(), None);
 
         let job = svc
-            .create("zops-spec-app", "", "manual", "tester", "user", "backend", Some(8123))
+            .create("zops-spec-app", "", "manual", "tester", "user", "127.0.0.1", "backend", Some(8123))
             .unwrap();
         let dir = svc.dir_of("zops-spec-app");
         for f in ["docker-compose.yml", "Dockerfile", "deploy.sh"] {
@@ -1020,7 +1039,7 @@ mod tests {
 
         // 前端不发布宿主端口，产物落 ./dist
         let fe = svc
-            .create("zops-spec-fe", "", "manual", "tester", "user", "frontend", None)
+            .create("zops-spec-fe", "", "manual", "tester", "user", "127.0.0.1", "frontend", None)
             .unwrap();
         let fe_compose =
             std::fs::read_to_string(svc.dir_of("zops-spec-fe").join("docker-compose.yml")).unwrap();
@@ -1045,6 +1064,7 @@ mod tests {
                 "manual",
                 "tester",
                 "user",
+                "127.0.0.1",
                 "backend",
                 None,
             )
@@ -1157,6 +1177,7 @@ mod tests {
                 "agent",
                 "claude-code",
                 "agent",
+                "203.0.113.9",
                 "backend",
                 None,
             )
@@ -1177,8 +1198,13 @@ mod tests {
         assert!(body.contains("环境："), "缺环境：{body}");
         assert!(body.contains("语言：Go"), "语言探测不对：{body}");
         assert!(
-            body.contains("操作者：Agent（claude-code）"),
+            body.contains("操作者：Agent · 令牌「claude-code」"),
             "缺操作者：{body}"
+        );
+        // 名字可以起错，IP 才是能复核的那条信息。
+        assert!(
+            body.contains("来源 IP：203.0.113.9"),
+            "缺来源 IP：{body}"
         );
         assert!(body.contains("✅"), "缺成功标记：{body}");
 

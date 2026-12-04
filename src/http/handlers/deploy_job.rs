@@ -63,21 +63,23 @@ async fn list(
 
 async fn create(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     Extension(user): Extension<AuthUser>,
     Json(body): Json<CreateDeployJob>,
 ) -> Result<Json<ApiResponse<DeployJob>>, AppError> {
     require_perm(&user, OPS_DEPLOY)?;
-    let job = state
-        .deploy_jobs
-        .create(
-            &body.name,
-            &body.note,
-            &body.source,
-            &user.username,
-            "user",
-            body.kind.as_deref().unwrap_or("backend"),
-            body.port,
-        )?;
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
+    let job = state.deploy_jobs.create(
+        &body.name,
+        &body.note,
+        &body.source,
+        &user.username,
+        "user",
+        &ip,
+        body.kind.as_deref().unwrap_or("backend"),
+        body.port,
+    )?;
     Ok(Json(ApiResponse::ok(job)))
 }
 

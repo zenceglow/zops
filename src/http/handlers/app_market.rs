@@ -7,10 +7,11 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{Extension, State},
+    extract::{ConnectInfo, Extension, State},
     routing::{get, post},
     Json, Router,
 };
+use axum::http::HeaderMap;
 
 use crate::domain::auth::AuthUser;
 use crate::domain::permission::{OPS_DEPLOY, OPS_SYSTEM_READ};
@@ -38,14 +39,17 @@ async fn plan(
 
 async fn install(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     Extension(user): Extension<AuthUser>,
     Json(body): Json<InstallOptions>,
 ) -> Result<Json<ApiResponse<InstallResult>>, AppError> {
     require_perm(&user, OPS_DEPLOY)?;
+    let ip = crate::service::audit::client_ip(&headers, Some(addr));
     Ok(Json(ApiResponse::ok(
         state
             .app_market
-            .install(&body, &user.username, "user")
+            .install(&body, &user.username, "user", &ip)
             .await?,
     )))
 }

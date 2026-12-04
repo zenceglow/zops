@@ -515,6 +515,10 @@ export default function DeployPage() {
                   )}
                   <p className="text-xs text-muted-foreground">
                     {t('deploy.created_by', { who: selected.actor })}
+                    {/* 名字是令牌名（人起的，可能起错），IP 是服务端看到的，能复核。 */}
+                    {selected.actor_ip && (
+                      <span className="font-mono"> · {selected.actor_ip}</span>
+                    )}
                     {selected.container_name && (
                       <>
                         {' · '}

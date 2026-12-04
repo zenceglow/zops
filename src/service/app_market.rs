@@ -319,6 +319,7 @@ impl AppMarketService {
         opts: &InstallOptions,
         actor: &str,
         actor_kind: &str,
+        actor_ip: &str,
     ) -> Result<InstallResult, AppError> {
         let spec = lookup(&opts.app)?;
         let r = resolve(&spec, opts)?;
@@ -340,7 +341,7 @@ impl AppMarketService {
             return Err(AppError::bad_request(format!("部署前检查没通过：{why}")));
         }
 
-        let (_, _, job) = self.prepare_resolved(spec, r, actor, actor_kind)?;
+        let (_, _, job) = self.prepare_resolved(spec, r, actor, actor_kind, actor_ip)?;
         let run = self.jobs.run(&job.id, actor, actor_kind).await?;
         Ok(InstallResult {
             // 重读一次：run() 会改任务状态，返回创建前那份会让前端以为还没开始。
@@ -359,10 +360,11 @@ impl AppMarketService {
         opts: &InstallOptions,
         actor: &str,
         actor_kind: &str,
+        actor_ip: &str,
     ) -> Result<(AppSpec, Resolved, DeployJob), AppError> {
         let spec = lookup(&opts.app)?;
         let r = resolve(&spec, opts)?;
-        self.prepare_resolved(spec, r, actor, actor_kind)
+        self.prepare_resolved(spec, r, actor, actor_kind, actor_ip)
     }
 
     /// `prepare` 的后半截：参数已经校验、默认值已经补齐，这里只负责落盘。
@@ -374,6 +376,7 @@ impl AppMarketService {
         r: Resolved,
         actor: &str,
         actor_kind: &str,
+        actor_ip: &str,
     ) -> Result<(AppSpec, Resolved, DeployJob), AppError> {
         // 数据目录先建出来：compose 的 bind mount 会自己建，但那是 root 建的、
         // 而且日志里看不出"这一步其实在动文件系统"。先建，失败了就是一句清楚的话。
@@ -427,6 +430,7 @@ impl AppMarketService {
                 "manual",
                 actor,
                 actor_kind,
+                actor_ip,
                 &files,
                 &script,
             )?,
@@ -1410,7 +1414,7 @@ mod tests {
         let mut o = with_env(opts("mysql"), "MYSQL_ROOT_PASSWORD", "ro0t$pw");
         o.name = "demo-db".to_string();
 
-        let (spec, _, job) = svc.prepare(&o, "tester", "user").unwrap();
+        let (spec, _, job) = svc.prepare(&o, "tester", "user", "").unwrap();
         assert_eq!(spec.id, "mysql");
         assert_eq!(job.name, "demo-db");
 
@@ -1474,7 +1478,7 @@ mod tests {
         let mut o = with_env(opts("redis"), "REDIS_PASSWORD", "pw");
         o.name = "cache-1".to_string();
         o.ports.insert("redis".to_string(), 16379);
-        svc.prepare(&o, "tester", "user").unwrap();
+        svc.prepare(&o, "tester", "user", "").unwrap();
 
         let after = svc.list().unwrap();
         let redis = after.iter().find(|a| a.app_id() == "redis").unwrap();
@@ -1500,10 +1504,10 @@ mod tests {
     fn a_second_instance_needs_a_different_name() {
         let (svc, root) = harness("dup");
         let o = with_env(opts("postgres"), "POSTGRES_PASSWORD", "pw");
-        let (_, _, first) = svc.prepare(&o, "tester", "user").unwrap();
+        let (_, _, first) = svc.prepare(&o, "tester", "user", "").unwrap();
 
         // 同名同应用 = 重装：不报错，也不多建一条任务。
-        let (_, _, again) = svc.prepare(&o, "tester", "user").unwrap();
+        let (_, _, again) = svc.prepare(&o, "tester", "user", "").unwrap();
         assert_eq!(again.id, first.id, "重装要复用同一条任务");
         assert_eq!(svc.jobs.list().unwrap().len(), 1);
 
@@ -1511,14 +1515,14 @@ mod tests {
         let mut other = with_env(opts("postgres"), "POSTGRES_PASSWORD", "pw2");
         other.name = "postgres-2".to_string();
         other.ports.insert("postgres".to_string(), 15432);
-        let (_, r, job) = svc.prepare(&other, "tester", "user").unwrap();
+        let (_, r, job) = svc.prepare(&other, "tester", "user", "").unwrap();
         assert_eq!(job.name, "postgres-2");
         assert_eq!(r.ports[0].1, 15432);
 
         // 名字被**别的应用**占了才该拒。
         let mut clash = with_env(opts("redis"), "REDIS_PASSWORD", "pw");
         clash.name = "postgres-2".to_string();
-        let err = svc.prepare(&clash, "tester", "user").unwrap_err();
+        let err = svc.prepare(&clash, "tester", "user", "").unwrap_err();
         assert!(format!("{err:?}").contains("postgres-2"), "{err:?}");
 
         let _ = std::fs::remove_dir_all(&root);
@@ -1749,10 +1753,10 @@ mod tests {
         )
         .unwrap();
         svc.jobs
-            .create_rendered("postgres", "占位", "manual", "tester", "user", &[], "echo hi")
+            .create_rendered("postgres", "占位", "manual", "tester", "user", "", &[], "echo hi")
             .unwrap();
 
-        let err = svc.install(&o, "tester", "user").await.unwrap_err();
+        let err = svc.install(&o, "tester", "user", "").await.unwrap_err();
         let msg = format!("{err:?}");
         assert!(msg.contains("部署前检查没通过"), "{msg}");
         assert!(msg.contains("已经有一个叫"), "{msg}");
@@ -1774,12 +1778,12 @@ mod tests {
         let (svc, root) = harness("reinstall");
         let mut o = with_env(opts("mysql"), "MYSQL_ROOT_PASSWORD", "pw");
         o.name = "db".to_string();
-        let (_, _, first) = svc.prepare(&o, "tester", "user").unwrap();
+        let (_, _, first) = svc.prepare(&o, "tester", "user", "").unwrap();
 
         let mut again = with_env(opts("mysql"), "MYSQL_ROOT_PASSWORD", "pw");
         again.name = "db".to_string();
         again.ports.insert("mysql".to_string(), 13306);
-        let (_, _, second) = svc.prepare(&again, "tester", "user").unwrap();
+        let (_, _, second) = svc.prepare(&again, "tester", "user", "").unwrap();
 
         assert_eq!(second.id, first.id, "应该复用同一条任务，而不是建第二条");
         assert_eq!(svc.jobs.list().unwrap().len(), 1, "目录里只该有一个部署任务");

@@ -26,6 +26,8 @@ export type DeployJob = {
   status: string;
   actor: string;
   actor_kind: string;
+  /** 发起请求的来源 IP（服务端看到的）。老记录为空。 */
+  actor_ip: string;
   dir: string;
   container_name?: string | null;
   container_id?: string | null;

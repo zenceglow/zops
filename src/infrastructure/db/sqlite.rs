@@ -116,6 +116,8 @@ impl Database {
             "ALTER TABLE users ADD COLUMN locked_until TEXT",
             // 姓名也是后加的：老库里只有账号，界面上只能显示 admin 这样的用户名。
             "ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''",
+            // 部署来源 IP 也是后加的：老记录没有，显示成空。
+            "ALTER TABLE deploy_jobs ADD COLUMN actor_ip TEXT NOT NULL DEFAULT ''",
         ] {
             let _ = conn.execute(stmt, []);
         }
@@ -219,6 +221,9 @@ impl Database {
                 status         TEXT NOT NULL DEFAULT 'draft',
                 actor          TEXT NOT NULL DEFAULT '',
                 actor_kind     TEXT NOT NULL DEFAULT 'user',
+                -- 发起这次部署的请求来自哪个 IP。服务端自己看到的，不采信客户端自报 ——
+                -- 通知里「谁干的」要靠它，而不是靠 agent 自己起的名字。
+                actor_ip       TEXT NOT NULL DEFAULT '',
                 -- 跑成功之后按名字对上的那个容器。
                 container_name TEXT,
                 container_id   TEXT,
@@ -2179,7 +2184,7 @@ impl Database {
 
     // ── 部署任务 ─────────────────────────────────────────────────────────
 
-    const DEPLOY_JOB_COLS: &'static str = "id, name, note, script, source, status, actor, actor_kind, container_name, container_id, last_run_at, last_exit_code, last_duration_ms, created_at, updated_at";
+    const DEPLOY_JOB_COLS: &'static str = "id, name, note, script, source, status, actor, actor_kind, actor_ip, container_name, container_id, last_run_at, last_exit_code, last_duration_ms, created_at, updated_at";
 
     fn map_deploy_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeployJobRow> {
         Ok(DeployJobRow {
@@ -2191,13 +2196,14 @@ impl Database {
             status: row.get(5)?,
             actor: row.get(6)?,
             actor_kind: row.get(7)?,
-            container_name: row.get(8)?,
-            container_id: row.get(9)?,
-            last_run_at: row.get(10)?,
-            last_exit_code: row.get(11)?,
-            last_duration_ms: row.get(12)?,
-            created_at: row.get(13)?,
-            updated_at: row.get(14)?,
+            actor_ip: row.get(8)?,
+            container_name: row.get(9)?,
+            container_id: row.get(10)?,
+            last_run_at: row.get(11)?,
+            last_exit_code: row.get(12)?,
+            last_duration_ms: row.get(13)?,
+            created_at: row.get(14)?,
+            updated_at: row.get(15)?,
         })
     }
 
@@ -2245,12 +2251,13 @@ impl Database {
         source: &str,
         actor: &str,
         actor_kind: &str,
+        actor_ip: &str,
     ) -> Result<DeployJobRow> {
         let conn = self.conn.lock().map_err(|_| anyhow!("db lock"))?;
         conn.execute(
-            "INSERT INTO deploy_jobs(id, name, note, source, actor, actor_kind)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, name, note, source, actor, actor_kind],
+            "INSERT INTO deploy_jobs(id, name, note, source, actor, actor_kind, actor_ip)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, name, note, source, actor, actor_kind, actor_ip],
         )?;
         drop(conn);
         self.get_deploy_job(id)?
@@ -2750,6 +2757,8 @@ pub struct DeployJobRow {
     pub status: String,
     pub actor: String,
     pub actor_kind: String,
+    /// 发起请求的来源 IP（服务端看到的）。空 = 老记录。
+    pub actor_ip: String,
     pub container_name: Option<String>,
     pub container_id: Option<String>,
     pub last_run_at: Option<String>,

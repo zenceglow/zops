@@ -17,6 +17,9 @@ pub struct DeployJob {
     pub actor: String,
     /// user | agent
     pub actor_kind: String,
+    /// 发起请求的来源 IP。服务端自己看到的，不采信客户端自报 ——
+    /// `actor` 是令牌名（可能起错），IP 才是能复核的那条信息。
+    pub actor_ip: String,
     /// 部署目录（绝对路径），界面上要显示给用户。
     pub dir: String,
     pub container_name: Option<String>,

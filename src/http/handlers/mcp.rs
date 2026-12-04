@@ -744,7 +744,13 @@ fn storage_summary(state: &AppState) -> Value {
     }
 }
 
-async fn call_tool(state: &AppState, principal: &Principal, name: &str, args: &Value) -> Value {
+async fn call_tool(
+    state: &AppState,
+    principal: &Principal,
+    name: &str,
+    args: &Value,
+    ip: &str,
+) -> Value {
     let def = match tool_catalog().into_iter().find(|t| t.name == name) {
         Some(d) => d,
         None => return mcp::tool_error(format!("未知工具：{name}")),
@@ -898,9 +904,9 @@ async fn call_tool(state: &AppState, principal: &Principal, name: &str, args: &V
                 .unwrap_or("backend");
             let port = args.get("port").and_then(Value::as_u64).map(|p| p as u16);
             let (actor, actor_kind) = principal_actor(state, principal);
-            let job = state
-                .deploy_jobs
-                .create(&name, note, "agent", &actor, actor_kind, kind, port)?;
+            let job = state.deploy_jobs.create(
+                &name, note, "agent", &actor, actor_kind, ip, kind, port,
+            )?;
             Ok(json!({ "job": job }))
         }
         ToolId::DeployJobPutScript => {
@@ -943,7 +949,10 @@ async fn call_tool(state: &AppState, principal: &Principal, name: &str, args: &V
         ToolId::AppInstall => {
             let opts = install_options(args)?;
             let (actor, actor_kind) = principal_actor(state, principal);
-            let out = state.app_market.install(&opts, &actor, actor_kind).await?;
+            let out = state
+                .app_market
+                .install(&opts, &actor, actor_kind, ip)
+                .await?;
             Ok(json!({
                 "job": out.job,
                 "run": out.run,
@@ -1130,7 +1139,7 @@ async fn handle_rpc(state: &AppState, principal: &Principal, req: RpcRequest, ip
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let result = call_tool(state, principal, &name, &args).await;
+            let result = call_tool(state, principal, &name, &args, ip).await;
             audit_tool_call(state, principal, &name, &args, &result, &ip);
             json_response(StatusCode::OK, mcp::result(id, result))
         }
