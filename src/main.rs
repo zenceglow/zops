@@ -200,6 +200,7 @@ async fn async_main() {
     let release = Arc::new(crate::service::release::ReleaseService::new(
         db.clone(),
         deploy_jobs.clone(),
+        containers.clone(),
     ));
 
     let state = Arc::new(AppState {

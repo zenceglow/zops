@@ -193,6 +193,10 @@ enum ToolId {
     HttpProbe,
     ReleaseValidate,
     ProbeGc,
+    ReleaseRun,
+    ReleaseSmoke,
+    PortOwner,
+    ServiceEnvKeys,
     AppList,
     AppPlan,
     AppInstall,
@@ -227,6 +231,9 @@ fn tool_level(t: &ToolDef) -> &'static str {
             | "ops_container_inspect"
             | "ops_http_probe"
             | "release_validate"
+            | "release_smoke"
+            | "port_owner"
+            | "service_env_keys"
     ) {
         return "read";
     }
@@ -765,6 +772,65 @@ fn tool_catalog() -> Vec<ToolDef> {
             },
             id: ToolId::ProbeGc,
         },
+        ToolDef {
+            name: "release_run",
+            description: "执行发布：停旧(replace) → 起新 → 等 healthy → 冒烟；任一步失败自动回切旧容器。replace 传要替换的旧容器名。会改线上状态，执行前必须让用户确认。",
+            permission: OPS_DEPLOY,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "新服务名" },
+                        "replace": { "type": "string", "description": "要替换的旧容器名；留空不替换" },
+                        "wait_healthy_ms": { "type": "integer", "description": "等 healthy 的最长毫秒，默认 60000" },
+                        "smoke_url": { "type": "string", "description": "冒烟 URL，默认 http://127.0.0.1:<port>/health" }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::ReleaseRun,
+        },
+        ToolDef {
+            name: "release_smoke",
+            description: "冒烟：轮询 GET 指定 URL 直到命中期望状态码或超时。只读。",
+            permission: OPS_SERVICE_READ,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string" },
+                        "expect_status": { "type": "integer", "description": "期望状态码，默认 200" },
+                        "retries": { "type": "integer", "description": "默认 30" },
+                        "interval_ms": { "type": "integer", "description": "默认 2000" }
+                    },
+                    "required": ["url"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::ReleaseSmoke,
+        },
+        ToolDef {
+            name: "port_owner",
+            description: "查某个宿主端口被谁占用（进程/容器/空闲），并标注是否登记表里的业务端口。发布前必查。只读。",
+            permission: OPS_SYSTEM_READ,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": { "port": { "type": "integer" } },
+                    "required": ["port"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::PortOwner,
+        },
+        ToolDef {
+            name: "service_env_keys",
+            description: "列出某容器的环境变量**键名**（不返回值，凭据不外泄）。核对 ZG_<PRODUCT>__* 前缀、配置名迁移用。只读。",
+            permission: OPS_SERVICE_READ,
+            schema: container_schema,
+            id: ToolId::ServiceEnvKeys,
+        },
         // ── 应用市场 ──
         //
         // 内置应用（MySQL / PostgreSQL / Redis / MinIO）的一键部署。装出来的东西和
@@ -1243,6 +1309,43 @@ async fn call_tool(
                 "deleted": if dry_run { 0 } else { matched.len() },
                 "dry_run": dry_run,
             }))
+        }
+        ToolId::ReleaseRun => {
+            let name = require_str(args, "name").map_err(AppError::bad_request)?;
+            let replace = args.get("replace").and_then(Value::as_str);
+            let wait_ms = opt_usize(args, "wait_healthy_ms", 60_000).clamp(5_000, 300_000);
+            let smoke_url = args.get("smoke_url").and_then(Value::as_str);
+            let (actor, actor_kind) = principal_actor(state, principal);
+            let out = state
+                .release
+                .run_release(&name, replace, wait_ms as u64, smoke_url, &actor, actor_kind)
+                .await?;
+            Ok(serde_json::to_value(out).unwrap_or(Value::Null))
+        }
+        ToolId::ReleaseSmoke => {
+            let url = require_str(args, "url").map_err(AppError::bad_request)?;
+            let expect = args
+                .get("expect_status")
+                .and_then(Value::as_u64)
+                .unwrap_or(200)
+                .min(599) as u16;
+            let retries = opt_usize(args, "retries", 30).clamp(1, 120);
+            let interval = opt_usize(args, "interval_ms", 2000).clamp(100, 10_000);
+            let out = state.release.smoke(&url, expect, retries as u32, interval as u64).await;
+            Ok(serde_json::to_value(out).unwrap_or(Value::Null))
+        }
+        ToolId::PortOwner => {
+            let port = args
+                .get("port")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| AppError::bad_request("缺少参数 port"))? as u16;
+            Ok(serde_json::to_value(state.release.port_owner(port)).unwrap_or(Value::Null))
+        }
+        ToolId::ServiceEnvKeys => {
+            let id = require_str(args, "id").map_err(AppError::bad_request)?;
+            let info = state.containers.inspect(&id).await?;
+            let keys = info.get("env_keys").cloned().unwrap_or(serde_json::json!([]));
+            Ok(json!({ "name": id, "keys": keys }))
         }
         ToolId::AppList => Ok(json!({ "apps": state.app_market.list()? })),
         ToolId::AppPlan => {

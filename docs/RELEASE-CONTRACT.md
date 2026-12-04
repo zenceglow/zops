@@ -392,14 +392,14 @@
 
 ## 9. 落地优先级
 
-| 优先级 | 事项 | 产出 | 依赖 |
-|---|---|---|---|
-| **P0** | 产品登记表 + `release_validate` | 差异收敛、发布前硬校验 | 无 |
-| **P0** | oneshot/probe 禁容器 + `probe_gc` 清理 | 根除「探针起容器」 | P0 登记表 |
-| **P1** | `release_smoke` / `port_owner` / `service_env_keys` | 补齐只读诊断，替代临时 job | 无 |
-| **P1** | `release_run(replace=old_name)` | 停旧起新、healthy、冒烟、失败回切 | P0 校验 |
-| **P2** | `release_upload`（ELF 校验）/ `service_read_file` / `caddy_route_for` / `logs_tail` | 完整发布闭环 | P1 |
-| **P2** | `job_list`（默认 prod、include_probes）/ `job_delete`（purge） | 收敛历史垃圾、探针收尾 | P0 |
+| 优先级 | 事项 | 产出 | 依赖 | 状态 |
+|---|---|---|---|---|
+| **P0** | 产品登记表 + `release_validate` | 差异收敛、发布前硬校验 | 无 | ✅ 已落地 |
+| **P0** | oneshot/probe 禁容器 + `probe_gc` 清理 | 根除「探针起容器」 | P0 登记表 | ✅ 已落地 |
+| **P1** | `release_smoke` / `port_owner` / `service_env_keys` | 补齐只读诊断，替代临时 job | 无 | ✅ 已落地 |
+| **P1** | `release_run(replace=old_name)` | 停旧起新、healthy、冒烟、失败回切 | P0 校验 | ✅ 已落地 |
+| **P2** | `release_upload`（ELF 校验）/ `service_read_file` / `caddy_route_for` / `logs_tail` | 完整发布闭环 | P1 | ⬜ 待做 |
+| **P2** | `job_list`（默认 prod、include_probes）/ `job_delete`（purge） | 收敛历史垃圾、探针收尾 | P0 | ⬜ 待做 |
 
 ---
 

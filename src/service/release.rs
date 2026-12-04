@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::domain::product::ProductRow;
 use crate::infrastructure::db::sqlite::Database;
+use crate::service::container::ContainerService;
 use crate::service::deploy_job::DeployJobService;
 use crate::shared::AppError;
 
@@ -41,11 +42,16 @@ pub struct ReleaseReport {
 pub struct ReleaseService {
     db: Arc<Database>,
     deploy_jobs: Arc<DeployJobService>,
+    containers: Arc<ContainerService>,
 }
 
 impl ReleaseService {
-    pub fn new(db: Arc<Database>, deploy_jobs: Arc<DeployJobService>) -> Self {
-        Self { db, deploy_jobs }
+    pub fn new(
+        db: Arc<Database>,
+        deploy_jobs: Arc<DeployJobService>,
+        containers: Arc<ContainerService>,
+    ) -> Self {
+        Self { db, deploy_jobs, containers }
     }
 
     /// 校验一个发布请求。`compose` / `dockerfile` 传了就用传入的，缺省读目录内已有文件。
@@ -305,6 +311,247 @@ impl ReleaseService {
             }
         }
     }
+
+    // ── P1：发布执行 / 冒烟 / 端口归属 / 环境变量键名 ──
+
+    /// 发布执行（release contract `release_run`）。
+    ///
+    /// 顺序：停旧(replace) → 起新(run) → 等 healthy → 冒烟；任一步失败自动回切旧容器。
+    /// 这是唯一合法的「停旧起新」路径。
+    pub async fn run_release(
+        &self,
+        name: &str,
+        replace: Option<&str>,
+        wait_healthy_ms: u64,
+        smoke_url: Option<&str>,
+        actor: &str,
+        actor_kind: &str,
+    ) -> Result<ReleaseRunResult, AppError> {
+        let job = self.deploy_jobs.get_by_ref(name)?;
+        let old_stopped = if let Some(old) = replace {
+            let stopped = self.stop_if_running(old).await?;
+            stopped
+        } else {
+            false
+        };
+
+        // 起新：走部署任务通道，脚本跑 `docker compose up -d --build`。
+        let run = self.deploy_jobs.run(&job.id, actor, actor_kind).await?;
+        let run_id = run.id.clone();
+
+        // 等脚本跑完。
+        let mut offset = 0u64;
+        let finished = loop {
+            let log = self.deploy_jobs.run_log(&run_id, offset).await?;
+            offset = log.offset;
+            if log.finished {
+                break log.exit_code.unwrap_or(-1) == 0;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        };
+
+        if !finished {
+            self.rollback(replace, old_stopped).await;
+            return Ok(ReleaseRunResult {
+                ok: false,
+                run_id,
+                old_stopped,
+                rolled_back: old_stopped,
+                healthy: false,
+                smoke: None,
+                stage: "run".into(),
+            });
+        }
+
+        // 等 healthy（容器 inspect 的 health 字段）。
+        let healthy = self.wait_healthy(name, wait_healthy_ms).await;
+        if !healthy {
+            self.rollback(replace, old_stopped).await;
+            return Ok(ReleaseRunResult {
+                ok: false,
+                run_id,
+                old_stopped,
+                rolled_back: old_stopped,
+                healthy: false,
+                smoke: None,
+                stage: "healthy".into(),
+            });
+        }
+
+        // 冒烟。
+        let smoke = if let Some(url) = smoke_url {
+            let r = self.smoke(url, 200, 15, 2000).await;
+            if !r.ok {
+                self.rollback(replace, old_stopped).await;
+                return Ok(ReleaseRunResult {
+                    ok: false,
+                    run_id,
+                    old_stopped,
+                    rolled_back: old_stopped,
+                    healthy,
+                    smoke: Some(r),
+                    stage: "smoke".into(),
+                });
+            }
+            Some(r)
+        } else {
+            None
+        };
+
+        Ok(ReleaseRunResult {
+            ok: true,
+            run_id,
+            old_stopped,
+            rolled_back: false,
+            healthy,
+            smoke,
+            stage: "done".into(),
+        })
+    }
+
+    async fn stop_if_running(&self, name: &str) -> Result<bool, AppError> {
+        let list = self.containers.list().await?;
+        let Some(c) = list.containers.iter().find(|c| c.name == name) else {
+            return Ok(false);
+        };
+        if c.state != "running" {
+            return Ok(false);
+        }
+        self.containers.stop(name).await?;
+        Ok(true)
+    }
+
+    async fn rollback(&self, replace: Option<&str>, was_stopped: bool) {
+        if !was_stopped {
+            return;
+        }
+        if let Some(old) = replace {
+            let _ = self.containers.start(old).await;
+        }
+    }
+
+    async fn wait_healthy(&self, name: &str, wait_ms: u64) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+        while std::time::Instant::now() < deadline {
+            if let Ok(info) = self.containers.inspect(name).await {
+                if let Some(h) = info.get("health").and_then(|v| v.as_str()) {
+                    if h == "healthy" {
+                        return true;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        }
+        false
+    }
+
+    /// 冒烟：轮询 GET 直到状态码命中或超时。
+    pub async fn smoke(
+        &self,
+        url: &str,
+        expect_status: u16,
+        retries: u32,
+        interval_ms: u64,
+    ) -> SmokeResult {
+        let mut last_status = 0u16;
+        let mut attempts = 0u32;
+        for _ in 0..retries {
+            attempts += 1;
+            match self.probe_once(url).await {
+                Some(status) => {
+                    last_status = status;
+                    if status == expect_status {
+                        return SmokeResult {
+                            ok: true,
+                            status,
+                            attempts,
+                        };
+                    }
+                }
+                None => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
+        }
+        SmokeResult { ok: false, status: last_status, attempts }
+    }
+
+    async fn probe_once(&self, url: &str) -> Option<u16> {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .ok()?;
+        client
+            .get(url)
+            .send()
+            .await
+            .ok()
+            .map(|r| r.status().as_u16())
+    }
+
+    /// 端口归属：查登记表端口或任意端口被谁占。
+    pub fn port_owner(&self, port: u16) -> PortOwner {
+        let listeners = crate::infrastructure::system::listeners();
+        let owner = listeners.iter().find(|l| l.port == port);
+        // 是否登记表里的业务端口。
+        let is_business = self
+            .db
+            .list_product_registry()
+            .map(|rows| rows.iter().any(|r| r.port == port))
+            .unwrap_or(false);
+        match owner {
+            None => PortOwner {
+                port,
+                owner: "free".into(),
+                detail: String::new(),
+                is_business_port: is_business,
+            },
+            Some(u) => {
+                let owner = if u.container.is_some() {
+                    "container"
+                } else if u.pid.is_some() {
+                    "process"
+                } else {
+                    "unknown"
+                };
+                PortOwner {
+                    port,
+                    owner: owner.into(),
+                    detail: format!(
+                        "{} (pid {:?}) 容器 {:?}",
+                        u.process, u.pid, u.container
+                    ),
+                    is_business_port: is_business,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReleaseRunResult {
+    pub ok: bool,
+    pub run_id: String,
+    pub old_stopped: bool,
+    pub rolled_back: bool,
+    pub healthy: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smoke: Option<SmokeResult>,
+    pub stage: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SmokeResult {
+    pub ok: bool,
+    pub status: u16,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortOwner {
+    pub port: u16,
+    pub owner: String,
+    pub detail: String,
+    pub is_business_port: bool,
 }
 
 fn read_opt(path: &Path) -> Option<String> {
