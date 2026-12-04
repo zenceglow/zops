@@ -525,6 +525,49 @@ impl ReleaseService {
             }
         }
     }
+
+    /// 上传二进制产物。校验必须是 Linux GNU ELF，非 GNU 拒绝（挡住 macOS Mach-O、
+    /// 裸二进制）。写到 /opt/docker-apps/<name>/<name>，与 Dockerfile 的 `COPY <name>`
+    /// 对齐。
+    pub fn upload_binary(&self, name: &str, bytes: &[u8]) -> Result<UploadResult, AppError> {
+        // 先落到临时文件做 ELF 校验，再决定是否写进部署目录。
+        let dir = self.deploy_jobs.dir_of(name);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::internal(format!("创建 {} 失败：{e}", dir.display())))?;
+
+        let tmp = dir.join(format!(".upload-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, bytes).map_err(|e| AppError::internal(format!("写入临时文件失败：{e}")))?;
+
+        let (class, gnu) = elf_kind(&tmp)
+            .ok_or_else(|| {
+                let _ = std::fs::remove_file(&tmp);
+                AppError::bad_request("产物不是 ELF 文件")
+            })?;
+        if !gnu {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(AppError::bad_request(format!(
+                "产物是 {class} 但非 GNU ABI，契约要求 Linux GNU ELF（本地 zig build 生成）"
+            )));
+        }
+
+        let target = dir.join(name);
+        std::fs::rename(&tmp, &target)
+            .map_err(|e| AppError::internal(format!("落位失败：{e}")))?;
+        // 产物要可执行。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        }
+
+        Ok(UploadResult {
+            name: name.to_string(),
+            path: target.display().to_string(),
+            size: bytes.len() as u64,
+            class,
+            gnu,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -554,6 +597,15 @@ pub struct PortOwner {
     pub is_business_port: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadResult {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub class: String,
+    pub gnu: bool,
+}
+
 fn read_opt(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
@@ -573,4 +625,86 @@ fn elf_kind(path: &Path) -> Option<(String, bool)> {
     let osabi = head[7];
     let gnu = osabi == 0 || osabi == 3;
     Some((class, gnu))
+}
+
+/// 从 Caddyfile 里找某个域名反代到哪（host:port + 容器名）。
+/// 契约 `caddy_route_for`：切网关前先查，别写错 target。
+pub fn route_for(raw: &str, domain: &str) -> Option<RouteTarget> {
+    let parsed = crate::domain::caddy::parse_caddyfile(raw);
+    let site = parsed
+        .sites
+        .iter()
+        .find(|s| s.addr.eq_ignore_ascii_case(domain) || s.addr.eq_ignore_ascii_case(&format!("{domain}:443")) || s.addr.eq_ignore_ascii_case(&format!("https://{domain}")))?;
+
+    // 找 reverse_proxy 指令，取第一个参数（上游地址，通常是 localhost:端口）。
+    let mut target = String::new();
+    let mut port: Option<u16> = None;
+    for d in &site.directives {
+        if d.key == "reverse_proxy" {
+            if let Some(first) = d.args.first() {
+                target = first.clone();
+                // 从 localhost:8100 这类地址里剥出端口。
+                port = first.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok());
+            }
+            break;
+        }
+    }
+
+    Some(RouteTarget {
+        domain: domain.to_string(),
+        target,
+        port,
+        container: None,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteTarget {
+    pub domain: String,
+    pub target: String,
+    pub port: Option<u16>,
+    pub container: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 从_caddyfile_找反代目标() {
+        let raw = "www.zenceglow.com {\n\treverse_proxy localhost:8100\n}\napi.zenceglow.com {\n\treverse_proxy 127.0.0.1:8105\n}\n";
+        let r = route_for(raw, "www.zenceglow.com").unwrap();
+        assert_eq!(r.target, "localhost:8100");
+        assert_eq!(r.port, Some(8100));
+
+        let r2 = route_for(raw, "api.zenceglow.com").unwrap();
+        assert_eq!(r2.port, Some(8105));
+
+        assert!(route_for(raw, "nope.com").is_none());
+    }
+
+    #[test]
+    fn 上传拒绝非_gnu_产物() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).unwrap());
+        let root = std::env::temp_dir().join(format!("zops-upload-{}", std::process::id()));
+        let jobs = Arc::new(DeployJobService::new(db.clone(), root.clone(), None));
+        let containers = Arc::new(ContainerService::new(Arc::new(
+            crate::infrastructure::docker::DockerClient::connect(),
+        )));
+        let svc = ReleaseService::new(db, jobs, containers);
+
+        // 不是 ELF（纯文本）→ 拒绝。
+        assert!(svc.upload_binary("probe-x", b"not an elf").is_err());
+
+        // 合法的 64-bit GNU ELF 头（补足 64 字节）。
+        let mut elf = vec![0u8; 64];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // 64-bit
+        elf[7] = 0; // SysV/GNU
+        let r = svc.upload_binary("zenceglow-main-server", &elf).unwrap();
+        assert!(r.gnu);
+        assert!(r.class.contains("64"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

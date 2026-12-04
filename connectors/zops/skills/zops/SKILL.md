@@ -96,6 +96,8 @@ author: Zenceglow
 | `release_smoke` | 轮询 GET 直到命中期望状态码，只读 | read |
 | `port_owner` | 查端口被谁占用（进程/容器/空闲），标注业务端口 | read |
 | `service_env_keys` | 列容器环境变量**键名**（不返回值） | read |
+| `release_upload` | 上传二进制产物（校验 Linux GNU ELF，非 GNU 拒绝） | **write** |
+| `caddy_route_for` | 查域名当前反代到哪（host:port） | read |
 | `probe_gc` | 清理过期 oneshot/probe（按 TTL）；dry_run 默认 true | **write** |
 
 ## 任务类型与探针纪律（release contract）

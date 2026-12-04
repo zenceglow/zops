@@ -197,6 +197,8 @@ enum ToolId {
     ReleaseSmoke,
     PortOwner,
     ServiceEnvKeys,
+    ReleaseUpload,
+    CaddyRouteFor,
     AppList,
     AppPlan,
     AppInstall,
@@ -234,6 +236,7 @@ fn tool_level(t: &ToolDef) -> &'static str {
             | "release_smoke"
             | "port_owner"
             | "service_env_keys"
+            | "caddy_route_for"
     ) {
         return "read";
     }
@@ -831,6 +834,37 @@ fn tool_catalog() -> Vec<ToolDef> {
             schema: container_schema,
             id: ToolId::ServiceEnvKeys,
         },
+        ToolDef {
+            name: "release_upload",
+            description: "上传二进制产物到 /opt/docker-apps/<name>/<name>。必须是本地 zig 生成的 Linux GNU ELF，非 GNU（macOS Mach-O/裸二进制）拒绝。content 传 base64 编码。",
+            permission: OPS_DEPLOY,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "服务名，二进制落位 /opt/docker-apps/<name>/<name>" },
+                        "content": { "type": "string", "description": "base64 编码的产物字节" }
+                    },
+                    "required": ["name", "content"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::ReleaseUpload,
+        },
+        ToolDef {
+            name: "caddy_route_for",
+            description: "查某个域名当前反代到哪（host:port）。切网关前先查，别写错 target。只读。",
+            permission: OPS_GATEWAY_READ,
+            schema: || {
+                json!({
+                    "type": "object",
+                    "properties": { "domain": { "type": "string" } },
+                    "required": ["domain"],
+                    "additionalProperties": false
+                })
+            },
+            id: ToolId::CaddyRouteFor,
+        },
         // ── 应用市场 ──
         //
         // 内置应用（MySQL / PostgreSQL / Redis / MinIO）的一键部署。装出来的东西和
@@ -1346,6 +1380,24 @@ async fn call_tool(
             let info = state.containers.inspect(&id).await?;
             let keys = info.get("env_keys").cloned().unwrap_or(serde_json::json!([]));
             Ok(json!({ "name": id, "keys": keys }))
+        }
+        ToolId::ReleaseUpload => {
+            let name = require_str(args, "name").map_err(AppError::bad_request)?;
+            let content = require_str(args, "content").map_err(AppError::bad_request)?;
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(content.trim())
+                .map_err(|_| AppError::bad_request("content 不是合法的 base64"))?;
+            let out = state.release.upload_binary(&name, &bytes)?;
+            Ok(serde_json::to_value(out).unwrap_or(Value::Null))
+        }
+        ToolId::CaddyRouteFor => {
+            let domain = require_str(args, "domain").map_err(AppError::bad_request)?;
+            let data = state.caddyfile.get().await?;
+            match crate::service::release::route_for(&data.raw, &domain) {
+                Some(route) => Ok(serde_json::to_value(route).unwrap_or(Value::Null)),
+                None => Err(AppError::not_found(format!("没找到域名 {domain} 的站点"))),
+            }
         }
         ToolId::AppList => Ok(json!({ "apps": state.app_market.list()? })),
         ToolId::AppPlan => {
